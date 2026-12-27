@@ -172,6 +172,22 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center;justify-conten
 .drh{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:flex-start}
 .drb{overflow:auto;padding:0 16px 8px;-webkit-overflow-scrolling:touch}
 @media(max-width:719px){.drov{align-items:flex-end;padding:0}.drp{border-radius:14px 14px 0 0;max-height:88vh}}
+.cal .d{position:relative}
+.bar{position:absolute;left:3px;z-index:2;height:20px;line-height:20px;padding:0 8px;border-radius:10px;background:var(--accent);color:#fff;font-size:11.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.bar:hover,.bar:focus{filter:brightness(.92);outline:none}
+.bar.tent{background:#fcd34d;color:#78350f}.bar.done{background:var(--good)}.bar.cxl{background:#d1d5db;color:#4b5563;text-decoration:line-through}
+.bar.clash{box-shadow:inset 0 0 0 2px var(--bad)}
+.bar.contl{border-top-left-radius:0;border-bottom-left-radius:0}.bar.contr{border-top-right-radius:0;border-bottom-right-radius:0}
+.barsp{flex:none;width:1px}
+.sw{display:flex;gap:2px;background:#eceef1;border-radius:8px;padding:3px}
+.sw button{flex:1;min-height:38px;border:0;border-radius:6px;background:none;color:var(--muted);font-size:14px;font-weight:500;cursor:pointer}
+.sw button.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.dayr{border-top:1px solid var(--line2);padding:10px 0}.dayr:first-child{border-top:0}
+.dayr .dh{display:flex;justify-content:space-between;align-items:center;gap:10px;font-weight:500;margin-bottom:6px}
+.dayr .dh label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);font-weight:400}
+.dayr .dh input{width:18px;height:18px;min-height:0}
+.dayr summary{cursor:pointer;font-size:13px;color:var(--accent);padding:8px 0 4px}
+.dayr.off .db{display:none}
 .blk.tent{background:#f59e0b}.blk.done{background:#16a34a}.blk.clash{outline:2px solid var(--bad);outline-offset:-1px}
 @media(max-width:380px){.grid{grid-template-columns:1fr}}
 .kbdone{position:fixed;right:10px;z-index:30;min-height:44px;padding:0 22px;border:0;border-radius:22px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;box-shadow:0 2px 10px rgba(0,0,0,.25)}
@@ -286,6 +302,8 @@ async function loadData(force) {
   S.data = await api('getAll');
   if (!S.data.charging) S.data.charging = [];
   if (!S.data.bookings) S.data.bookings = [];
+  if (!S.data.bookingdays) S.data.bookingdays = [];
+  if (!S.data.bookingpays) S.data.bookingpays = [];
   return S.data;
 }
 function mergeRecord(table, rec) {
@@ -294,11 +312,25 @@ function mergeRecord(table, rec) {
     S.data.charging = (S.data.charging || []).filter(c => c.tripId !== rec.id).concat(rec.stops);
     rec = Object.assign({}, rec); delete rec.stops;
   }
+  if (table === 'bookings' && (rec.days || rec.pays)) {
+    rec = Object.assign({}, rec);
+    if (rec.days) S.data.bookingdays = S.data.bookingdays.filter(d => d.bookingId !== rec.id).concat(rec.days);
+    if (rec.pays) S.data.bookingpays = S.data.bookingpays.filter(p => p.bookingId !== rec.id).concat(rec.pays);
+    delete rec.days; delete rec.pays;
+  }
   const list = S.data[table];
   const i = list.findIndex(r => String(r.id) === String(rec.id));
   if (table === 'trips' || table === 'platform') syncLogLink(i >= 0 ? list[i].driverLogId : '', rec.driverLogId, rec.id);
-  if (table === 'trips') syncBooking(i >= 0 ? list[i].bookingId : '', rec.bookingId, rec.id);
+  if (table === 'trips' && !rec.multi) syncBooking(i >= 0 ? list[i].bookingId : '', rec.bookingId, rec.id);
   if (i >= 0) list[i] = Object.assign({}, list[i], rec); else list.push(rec);
+  if (table === 'trips' && rec.multi) mbSync(rec.bookingId);
+}
+// same rule as the server: Completed once every cab day is recorded
+function mbSync(id) {
+  const b = (S.data.bookings || []).find(x => x.id === id); if (!b) return;
+  const recs = mbRecs(id), done = recs.some(r => r.multi === 'Once') || mbDays(b).every(d => recs.some(r => r.date === d.date));
+  b.status = done ? 'Completed' : b.status === 'Completed' ? 'Confirmed' : b.status;
+  b.tripId = done ? recs[recs.length - 1].id : '';
 }
 function syncLogLink(oldId, newId, entryId) {
   (S.data.driverlogs || []).forEach(l => {
@@ -316,8 +348,10 @@ function removeRecord(table, id) {
   if (!S.data) return;
   if (table === 'trips' || table === 'platform') { const old = S.data[table].find(r => String(r.id) === String(id)); if (old && old.driverLogId) syncLogLink(old.driverLogId, '', old.id); }
   if (table === 'platform') S.data.charging = (S.data.charging || []).filter(c => c.tripId !== String(id));
-  if (table === 'trips') { S.data.charging = (S.data.charging || []).filter(c => c.tripId !== String(id)); const t = S.data.trips.find(r => String(r.id) === String(id)); if (t && t.bookingId) syncBooking(t.bookingId, '', String(id)); }
+  if (table === 'trips') { S.data.charging = (S.data.charging || []).filter(c => c.tripId !== String(id)); const t = S.data.trips.find(r => String(r.id) === String(id)); if (t && t.bookingId && !t.multi) syncBooking(t.bookingId, '', String(id)); }
+  const gone = S.data[table].find(r => String(r.id) === String(id));
   S.data[table] = S.data[table].filter(r => String(r.id) !== String(id));
+  if (table === 'trips' && gone && gone.multi) mbSync(gone.bookingId);
 }
 const D = {
   cars: (all) => (S.data ? S.data.cars : []).filter(c => all || c.status !== 'Inactive'),
@@ -368,6 +402,7 @@ async function render() {
   if (parts[0] === 'home') renderHome(app);
   else if (parts[0] === 'calendar') renderCalendar(app, parts[1]);
   else if (parts[0] === 'booking') renderBooking(app, parts[1], parts[2]);
+  else if (parts[0] === 'record') renderRecord(app, parts[1]);
   else if (parts[0] === 'input') renderInput(app, parts[1] || 'trip');
   else if (parts[0] === 'analytics') renderAnalytics(app, parts[1] || 'summary');
   else if (parts[0] === 'logs') renderLogs(app, parts[1] || 'action');
@@ -436,7 +471,7 @@ function renderHome(app) {
   const t = today();
   const trips = S.data.trips.filter(r => r.date === t).length;
   const plat = S.data.platform.filter(r => r.date === t).length;
-  const bks = (S.data.bookings || []).filter(b => b.date === t && bkActive(b)).length;
+  const bks = bkOnDay(t).filter(bkActive).length;
   app.innerHTML = shell('home', `<h1>Hello, ${h(S.user.name.split(' ')[0])}</h1>
     <div class="bigbtns">
       <a class="bigbtn" href="#/input/trip"><div class="t">Input data</div><div class="d">Trips, Uber and Rapido days, expenses, settlements</div></a>
@@ -452,7 +487,7 @@ function renderHome(app) {
 function homeSchedule(t) {
   const tm = addDays(t, 1);
   const day = (d, label) => {
-    const list = (S.data.bookings || []).filter(b => b.date === d).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    const list = bkOnDay(d);
     return `<h2>${label} <span class="muted small" style="font-weight:400">${weekday(d)}, ${fmtDate(d)}</span></h2>
       <div class="card"><div class="rows">${bkRows(d, list) || '<p class="muted small" style="margin:0">No bookings.</p>'}</div></div>`;
   };
@@ -495,7 +530,15 @@ function tripDue(t) {
 const FORMS = {
   trip: {
     table: 'trips', prefix: 'TR', title: 'Trip', nav: 'Trip',
-    fields: () => [
+    // a multi day record takes customer, route and payment from its booking, so those fields are left out
+    fields: () => {
+      const m = S.edit ? S.edit.multi : S.prefill && S.prefill.multi;
+      if (!m) return FORMS.trip.allFields();
+      const drop = ['tripType', 'source', 'partner', 'from', 'to', 'customerName', 'customerMobile', 'bookingRef', 'fare', 'paymentMode', 'received'].concat(m === 'Once' ? ['driverLogId'] : []);
+      return ['multi', 'bookingId', 'date', 'startTime'].map(k => ({ k, type: 'hidden' }))
+        .concat(FORMS.trip.allFields().filter(f => f.sec ? f.sec !== 'Payment' : f.stops || (['bookingId', 'date', 'startTime'].indexOf(f.k) < 0 && drop.indexOf(f.k) < 0)));
+    },
+    allFields: () => [
       { k: 'date', label: 'Date', type: 'date', req: 1, def: today },
       { k: 'startTime', label: 'Start time', type: 'time', def: nowTime },
       { k: 'car', label: 'Car', type: 'select', req: 1, opts: () => carOpts() },
@@ -543,6 +586,7 @@ const FORMS = {
       const km = n(r.odoEnd) - n(r.odoStart);
       const charging = (r.chargingStops || []).reduce((a, st) => a + n(st.amount), 0);
       const costs = ['toll', 'parking', 'stateTax', 'driverFood', 'otherExp', 'driverPay', 'commission'].reduce((a, k) => a + n(r[k]), 0) + charging;
+      if (r.multi) return `<span class="pill">KM <b>${r.odoEnd && r.odoStart ? num(km) : '0'}</b></span><span class="pill">Trip costs <b>${inr(costs)}</b></span>`;
       const profit = n(r.fare) - costs, due = Math.max(0, n(r.fare) - n(r.received));
       return `<span class="pill">KM <b>${r.odoEnd && r.odoStart ? num(km) : '0'}</b></span><span class="pill">Trip costs <b>${inr(costs)}</b></span>
         <span class="pill ${profit >= 0 ? 'good' : 'bad'}">Trip profit <b>${inr(profit)}</b></span>${due > 0 ? `<span class="pill bad">Due <b>${inr(due)}</b></span>` : ''}`;
@@ -554,8 +598,8 @@ const FORMS = {
       if (k === 'driverLogId') prefillFromLog(form, r.driverLogId);
       if (k === 'bookingId') prefillFromBooking(form, r.bookingId);
     },
-    row: r => ({ l1: `${h(r.from)} to ${h(r.to)}<span class="tag">${h(r.tripType)}</span>${n(r.due) > 0 ? '<span class="tag q">due ' + inr(tripDue(r)) + '</span>' : ''}${n(r.commission) > 0 ? '<span class="tag">commission ' + inr(r.commission) + ' to ' + h(r.commissionTo === 'Others' ? r.commissionName : D.driverLabel(r.commissionDriver)) + '</span>' : ''}`,
-      l2: `${fmtDate(r.date)} · ${h(D.carLabel(r.car))} · ${h(D.driverLabel(r.driver))} · ${num(r.km)} km${r.socStart !== undefined && r.socStart !== '' ? ' · battery ' + h(r.socStart) + '% to ' + h(r.socEnd) + '%' : ''}${n(r.chargingStops) ? ' · ' + n(r.chargingStops) + ' charging stop' + (n(r.chargingStops) > 1 ? 's' : '') : ''}`, amt: inr(r.fare) })
+    row: r => ({ l1: `${h(r.from)} to ${h(r.to)}<span class="tag">${h(r.tripType)}</span>${r.multi ? '<span class="tag blue">multi day' + (r.multi === 'Once' ? ', recorded once' : '') + ' · ' + h(r.customerName) + '</span>' : ''}${n(r.due) > 0 ? '<span class="tag q">due ' + inr(tripDue(r)) + '</span>' : ''}${n(r.commission) > 0 ? '<span class="tag">commission ' + inr(r.commission) + ' to ' + h(r.commissionTo === 'Others' ? r.commissionName : D.driverLabel(r.commissionDriver)) + '</span>' : ''}`,
+      l2: `${fmtDate(r.date)} · ${h(D.carLabel(r.car))} · ${h(D.driverLabel(r.driver))} · ${num(r.km)} km${r.socStart !== undefined && r.socStart !== '' ? ' · battery ' + h(r.socStart) + '% to ' + h(r.socEnd) + '%' : ''}${n(r.chargingStops) ? ' · ' + n(r.chargingStops) + ' charging stop' + (n(r.chargingStops) > 1 ? 's' : '') : ''}`, amt: r.multi ? '<span class="small muted" style="font-weight:400">costs ' + inr(r.tripCosts) + '</span>' : inr(r.fare) })
   },
   platform: {
     table: 'platform', prefix: 'PL', title: 'Uber and Rapido day', nav: 'Uber / Rapido',
@@ -689,9 +733,12 @@ function drawStops(form, list) {
 }
 
 function fieldHtml(f, rec) {
+  if (f.block) return `<div class="f full hidden" id="${f.block}"></div>`;
   if (f.sec) return `<div class="sec">${h(f.sec)}</div>`;
   if (f.stops) return `<div class="f full" data-k="_stops"><datalist id="cpoList">${CPOS.map(c => `<option value="${h(c)}">`).join('')}</datalist><div id="stopList"></div><div><button type="button" class="btn sm ghost" id="addStop">Add public charging stop</button></div></div>`;
   const v = rec[f.k] === undefined ? '' : rec[f.k];
+  if (f.type === 'hidden') return `<div class="hidden" data-k="${f.k}"><input type="hidden" name="${f.k}" value="${h(v)}"></div>`;
+  if (f.type === 'switch') return `<div class="f full" data-k="${f.k}"><div class="sw" role="group">${f.opts().map(x => `<button type="button" data-sw="${f.k}" data-v="${h(x[0])}" class="${x[0] === v ? 'on' : ''}" aria-pressed="${x[0] === v}">${h(x[1])}</button>`).join('')}</div><input type="hidden" name="${f.k}" value="${h(v)}"></div>`;
   const show = f.show ? f.show(rec) : true;
   const req = f.req ? ' <span class="req">*</span>' : '';
   const id = 'f_' + f.k;
@@ -737,7 +784,8 @@ function renderInput(app, kind) {
 
   app.innerHTML = shell('input', `<div class="seg">${seg}</div>
     <form class="card" id="entryForm" novalidate>
-      <h2 style="margin-top:0">${S.edit ? 'Edit ' + F.title.toLowerCase() : 'Add ' + F.title.toLowerCase()}</h2>
+      <h2 style="margin-top:0">${rec.multi ? (S.edit ? 'Edit' : 'Record') + ' multi day trip' : S.edit ? 'Edit ' + F.title.toLowerCase() : 'Add ' + F.title.toLowerCase()}</h2>
+      ${rec.multi ? mbBanner(rec) : ''}
       <div class="grid">${fields.map(f => fieldHtml(f, rec)).join('')}${F.live ? `<div class="live" id="live">${F.live(rec)}</div>` : ''}</div>
       <div id="formMsg"></div>
       <div class="actions"><button class="btn gold wide" type="submit" id="saveBtn">${S.edit ? 'Update' : 'Save'}</button>
@@ -813,6 +861,7 @@ function renderInput(app, kind) {
       mergeRecord(F.table, saved);
       toast(isNew ? 'Saved' : 'Updated');
       S.edit = null; S.odoConfirm = false;
+      if (r.multi) { location.hash = '#/record/' + r.bookingId; return; }
       renderInput(app, kind);
     } catch (e) {
       btn.disabled = false; btn.textContent = isNew ? 'Save' : 'Update';
@@ -882,19 +931,56 @@ const addDays = (iso, k) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDa
 const weekday = iso => WEEKDAY[new Date(iso + 'T00:00:00Z').getUTCDay()];
 function bkSpan(b) { const s = tMin(b.time); if (s === null) return null; return [s, s + Math.round((n(b.hours) || BK_HOURS[b.tripType] || 2) * 60)]; }
 function bkEnd(b) { const sp = bkSpan(b); if (!sp) return ''; const e = sp[1] % 1440; return String(Math.floor(e / 60)).padStart(2, '0') + ':' + String(e % 60).padStart(2, '0'); }
+/* ---------- multi day bookings ---------- */
+const dShort = d => Number(d.slice(8, 10)) + ' ' + MONTHS[Number(d.slice(5, 7)) - 1];
+const dRange = b => dShort(b.date) + ' to ' + dShort(b.endDate);
+const hoursOf = (a, z) => { const x = tMin(a), y = tMin(z); return x === null || y === null ? 0 : ((y - x + 1440) % 1440 || 1440) / 60; };
+const mbReady = () => !!(S.data.lists && S.data.lists.fareBasis); // the backend knows multi day bookings
+const mbPlan = b => b.days || (S.data.bookingdays || []).filter(d => d.bookingId === b.id);
+const mbRecs = id => S.data.trips.filter(r => r.multi && r.bookingId === id);
+const mbPays = b => b.pays || (S.data.bookingpays || []).filter(p => p.bookingId === b.id);
+const mbPaid = b => mbPays(b).reduce((a, p) => a + n(p.amount), 0);
+const mbBalance = b => Math.max(0, n(b.fare) - mbPaid(b));
+// every cab day with its own time, car and driver. What was recorded wins over what was planned.
+function mbDays(b) {
+  if (!b.date || !b.endDate || b.endDate < b.date) return [];
+  const plan = {}, recs = b.id ? mbRecs(b.id) : [], once = recs.find(r => r.multi === 'Once'), out = [];
+  mbPlan(b).forEach(p => { plan[p.date] = p; });
+  for (let d = b.date, i = 0; d <= b.endDate && i < 100; d = addDays(d, 1), i++) {
+    const p = plan[d] || {}; if (p.off === 'Yes') continue;
+    const r = recs.find(x => x.multi === 'Day' && x.date === d);
+    out.push({ date: d, time: p.time || b.time, endTime: p.endTime || b.endTime, route: p.route || '',
+      car: r ? r.car : once ? once.car : p.car || b.car, driver: r ? r.driver : p.driver || (once ? once.driver : b.driver), rec: r || once || null });
+  }
+  return out;
+}
+// the booking as it looks on one date. _b is the full booking.
+function bkOn(b, d) {
+  if (b.multi !== 'Yes') return b.date === d ? b : null;
+  const days = mbDays(b), i = days.findIndex(x => x.date === d); if (i < 0) return null;
+  return Object.assign({}, b, days[i], { hours: hoursOf(days[i].time, days[i].endTime), _b: b, _n: i + 1, _of: days.length });
+}
+const bkOnDay = d => (S.data.bookings || []).map(b => bkOn(b, d)).filter(Boolean).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+const bkViews = b => b.multi === 'Yes' ? mbDays(b).map(x => bkOn(b, x.date)) : [b];
 function clashes(b, key) {
-  const sp = bkSpan(b);
-  if (!sp || !bkActive(b)) return [];
-  return (S.data.bookings || []).filter(o => {
-    if (o.id === b.id || o.date !== b.date || !bkActive(o)) return false;
-    const sameCar = b.car && o.car === b.car, sameDrv = b.driver && String(o.driver) === String(b.driver);
-    if (key === 'car' ? !sameCar : key === 'driver' ? !sameDrv : !(sameCar || sameDrv)) return false;
-    const q = bkSpan(o); return q && sp[0] < q[1] && q[0] < sp[1];
+  const mine = b._b || b.multi !== 'Yes' ? [b] : bkViews(b), self = b._b || b;
+  if (!bkActive(self)) return [];
+  const hits = [];
+  mine.forEach(v => {
+    const sp = bkSpan(v); if (!sp) return;
+    (S.data.bookings || []).forEach(o0 => {
+      if (o0.id === self.id || !bkActive(o0) || hits.some(x => x.id === o0.id)) return;
+      const o = bkOn(o0, v.date); if (!o) return;
+      const sameCar = v.car && o.car === v.car, sameDrv = v.driver && String(o.driver) === String(v.driver);
+      if (key === 'car' ? !sameCar : key === 'driver' ? !sameDrv : !(sameCar || sameDrv)) return;
+      const q = bkSpan(o); if (q && sp[0] < q[1] && q[0] < sp[1]) hits.push(Object.assign({}, o, { _same: sameCar ? 'same car' : 'same driver', _when: (self.multi === 'Yes' ? dShort(v.date) + ' ' : '') + o.time }));
+    });
   });
+  return hits;
 }
 function bookingOpts(r) {
   const edId = S.edit ? S.edit.id : null;
-  return (S.data.bookings || []).filter(b => b.date === r.date && (b.id === r.bookingId || (bkActive(b) && (!b.tripId || b.tripId === edId))))
+  return (S.data.bookings || []).filter(b => b.multi !== 'Yes' && b.date === r.date && (b.id === r.bookingId || (bkActive(b) && (!b.tripId || b.tripId === edId))))
     .sort((a, b) => String(a.time).localeCompare(String(b.time)))
     .map(b => [b.id, `${b.time} · ${b.from} to ${b.to} · ${b.customerName}`]);
 }
@@ -924,26 +1010,29 @@ function renderCalendar(app, arg) {
   const cells = Math.ceil((off + dim) / 7) * 7;
   const all = (S.data.bookings || []);
   const byDate = {};
-  all.forEach(b => { (byDate[b.date] = byDate[b.date] || []).push(b); });
+  all.forEach(b => bkViews(b).forEach(v => { (byDate[v.date] = byDate[v.date] || []).push(v); }));
   Object.keys(byDate).forEach(d => byDate[d].sort((a, b) => String(a.time).localeCompare(String(b.time))));
   const prevM = addDays(first, -1).slice(0, 8) + '01', nextM = addDays(first, dim);
 
   let grid = DOW.map(d => `<div class="dow">${d}</div>`).join('');
+  let bars = {};
   for (let i = 0; i < cells; i++) {
     const d = addDays(first, i - off);
-    const list = byDate[d] || [];
+    if (i % 7 === 0) bars = weekBars(d, all);
+    const list = (byDate[d] || []).filter(b => b.multi !== 'Yes');
     const shown = list.slice(0, 3);
     grid += `<a class="d${d.slice(0, 7) !== first.slice(0, 7) ? ' out' : ''}${d === t ? ' today' : ''}${d === sel ? ' sel' : ''}" href="#/calendar/${d}">
-      <span class="dn">${Number(d.slice(8, 10))}</span>
+      <span class="dn">${Number(d.slice(8, 10))}</span>${bars[d] || ''}
       ${shown.map(b => `<span class="chip ${bkCls(b)}${clashes(b).length ? ' clash' : ''}">${h(b.time)} ${h(b.customerName || b.from)}</span>`).join('')}
       ${list.length > 3 ? `<span class="more">+${list.length - 3} more</span>` : ''}
       ${list.length ? `<span class="dots">${list.slice(0, 5).map(b => `<i class="${bkCls(b)}${clashes(b).length ? ' clash' : ''}"></i>`).join('')}</span>` : ''}</a>`;
   }
 
-  const week = all.filter(b => b.date >= t && b.date <= addDays(t, 6) && bkActive(b));
-  const unassigned = week.filter(b => !b.car || !b.driver).length;
-  const clashN = week.filter(b => clashes(b).length).length;
-  const notRecorded = all.filter(b => b.date < t && bkActive(b)).length;
+  const wk = b => bkViews(b).filter(v => v.date >= t && v.date <= addDays(t, 6));
+  const week = all.filter(b => bkActive(b) && wk(b).length);
+  const unassigned = week.filter(b => wk(b).some(v => !v.car || !v.driver)).length;
+  const clashN = week.filter(b => wk(b).some(v => clashes(v).length)).length;
+  const notRecorded = all.filter(b => (b.multi === 'Yes' ? b.endDate : b.date) < t && bkActive(b)).length;
 
   app.innerHTML = shell('calendar', `<div class="calbar"><h1>${MONTHS[M - 1]} ${Y}</h1>
       <a class="btn sm ghost" href="#/calendar/${prevM}" aria-label="Previous month">‹</a>
@@ -957,6 +1046,35 @@ function renderCalendar(app, arg) {
   bindShell();
 
   bindBkActions(() => renderCalendar(app, sel));
+  const openBar = e => { const x = e.target.closest('[data-bar]'); if (!x) return; e.preventDefault(); e.stopPropagation(); location.hash = '#/booking/edit/' + x.dataset.bar; };
+  $('.cal').addEventListener('click', openBar);
+  $('.cal').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') openBar(e); });
+}
+
+/* One bar per multi day booking, across the days of a week. Returns { date: html }.
+   Bars never overlap: each takes the first free line, and a day with no cab breaks the bar. */
+function weekBars(start, all) {
+  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i)), end = days[6];
+  const lines = [], html = {}, top = {};
+  all.filter(b => b.multi === 'Yes' && b.date <= end && b.endDate >= start)
+    .sort((a, b) => a.date.localeCompare(b.date) || b.endDate.localeCompare(a.endDate) || String(a.id).localeCompare(String(b.id)))
+    .forEach(b => {
+      const on = mbDays(b).map(x => x.date), col = days.map(d => on.indexOf(d) >= 0);
+      let ln = 0; while (lines[ln] && lines[ln].some((x, i) => x && days[i] >= b.date && days[i] <= b.endDate)) ln++;
+      lines[ln] = lines[ln] || Array(7).fill(false);
+      days.forEach((d, i) => { if (d >= b.date && d <= b.endDate) lines[ln][i] = true; });
+      const bad = clashes(b).length, label = `${b.customerName} · ${b.from} to ${b.to}`;
+      for (let i = 0; i < 7; i++) {
+        if (!col[i]) continue;
+        let k = i; while (k < 6 && col[k + 1]) k++;
+        const w = k - i + 1;
+        html[days[i]] = (html[days[i]] || '') + `<span class="bar ${bkCls(b)}${bad ? ' clash' : ''}${i === 0 && on.indexOf(addDays(start, -1)) >= 0 ? ' contl' : ''}${k === 6 && on.indexOf(addDays(end, 1)) >= 0 ? ' contr' : ''}" style="top:${28 + ln * 23}px;width:calc(${w * 100}% + ${w - 1}px - 6px)" role="link" tabindex="0" data-bar="${h(b.id)}" title="${h(label + ' · ' + dRange(b))}">${h(label)}</span>`;
+        for (let j = i; j <= k; j++) top[days[j]] = Math.max(top[days[j]] || 0, ln + 1);
+        i = k;
+      }
+    });
+  days.forEach(d => { if (top[d]) html[d] = `<span class="barsp" style="height:${top[d] * 23 - 3}px"></span>` + (html[d] || ''); });
+  return html;
 }
 
 function dayPanel(d, list) {
@@ -972,15 +1090,18 @@ function bkRows(d, list) {
   const t = today();
   return list.map(b => {
     const c = clashes(b);
-    const past = d < t && bkActive(b);
+    const m = b.multi === 'Yes', fb = b._b || b, recs = m ? mbRecs(b.id) : [], bal = m ? mbBalance(fb) : 0;
+    const past = d < t && bkActive(b) && !(m && b.rec);
     const wa = waLink(b.customerMobile);
     return `<div class="row bkrow"><div class="main">
-      <div class="l1">${h(b.time)}–${h(bkEnd(b))} · ${h(b.from)} to ${h(b.to)}<span class="tag ${bkCls(b) === 'done' ? 'good' : bkCls(b) === 'tent' ? 'q' : bkCls(b) === 'cxl' ? '' : 'blue'}">${h(b.status)}</span><span class="tag">${h(b.tripType)}</span>${past ? '<span class="tag q">trip not recorded</span>' : ''}${c.length ? `<span class="tag bad">clash with ${c.map(o => h(o.time)).join(', ')}</span>` : ''}</div>
+      <div class="l1">${h(b.time)}–${h(bkEnd(b))} · ${h(b.from)} to ${h(b.to)}<span class="tag ${bkCls(b) === 'done' ? 'good' : bkCls(b) === 'tent' ? 'q' : bkCls(b) === 'cxl' ? '' : 'blue'}">${h(b.status)}</span><span class="tag">${h(b.tripType)}</span>${m ? `<span class="tag">day ${b._n} of ${b._of}, ${dRange(fb)}</span>` : ''}${past ? '<span class="tag q">' + (m ? 'day' : 'trip') + ' not recorded</span>' : ''}${c.length ? `<span class="tag bad">clash with ${c.map(o => h(o.time)).join(', ')}</span>` : ''}</div>
+      ${b.route ? `<div class="l2" style="color:var(--ink)">Plan: ${h(b.route)}</div>` : ''}
       <div class="l2">${h(b.customerName)}${b.customerMobile ? ' · <a href="tel:' + h(b.customerMobile) + '">' + h(b.customerMobile) + '</a>' : ''}${wa ? ' · <a href="' + h(wa) + '" target="_blank" rel="noopener">WhatsApp</a>' : ''}${b.pax !== '' && b.pax !== undefined && n(b.pax) ? ' · ' + num(b.pax) + ' pax' : ''}${b.flight ? ' · flight ' + h(b.flight) : ''}${b.source ? ' · ' + h(b.source === 'Hotel or homestay partner' ? b.partner : b.source) : ''}</div>
       <div class="l2">${b.car ? h(D.carLabel(b.car)) : '<span style="color:var(--warn)">No car yet</span>'} · ${b.driver ? h(D.driverLabel(b.driver)) : '<span style="color:var(--warn)">No driver yet</span>'}${b.bookingRef ? ' · ref ' + h(b.bookingRef) : ''}${n(b.advance) ? ' · advance ' + inr(b.advance) : ''}${b.cancelReason ? ' · ' + h(b.cancelReason) : ''}${b.notes ? ' · ' + h(b.notes) : ''}</div>
-      </div><div class="side"><div class="amt">${b.fare !== '' && b.fare !== undefined ? inr(b.fare) : ''}</div>
+      </div><div class="side"><div class="amt">${b.fare !== '' && b.fare !== undefined ? inr(b.fare) : m ? '<span class="tag q">no fare yet</span>' : ''}</div>${m && n(b.fare) ? `<div class="small muted">${bal ? 'balance ' + inr(bal) : 'fully paid'}</div>` : ''}
       <div class="btns" style="margin-top:6px"><a class="btn sm ghost" href="#/booking/edit/${h(b.id)}">Edit</a>
-      ${bkActive(b) ? `<button class="btn sm" type="button" data-rec="${h(b.id)}">Record trip</button><button class="btn sm danger" type="button" data-cxl="${h(b.id)}">Cancel booking</button>` : ''}</div></div></div>`;
+      ${m && b.status !== 'Cancelled' && b.status !== 'No show' ? `<a class="btn sm ghost" href="#/booking/pay/${h(b.id)}">Add payment</a><a class="btn sm" href="#/record/${h(b.id)}">${b.status === 'Completed' ? 'Trip records' : 'Record trip'}</a>${bkActive(b) && !recs.length ? `<button class="btn sm danger" type="button" data-cxl="${h(b.id)}">Cancel booking</button>` : ''}`
+      : bkActive(b) ? `<button class="btn sm" type="button" data-rec="${h(b.id)}">Record trip</button><button class="btn sm danger" type="button" data-cxl="${h(b.id)}">Cancel booking</button>` : ''}</div></div></div>`;
   }).join('');
 }
 
@@ -1025,11 +1146,14 @@ function timelineHtml(list) {
       '</div></div>').join('') + '</div></div>';
 }
 
-const BK_FIELDS = () => [
+const isM = r => r.multi === 'Yes';
+const BK_FIELDS = () => (mbReady() ? [{ k: 'multi', type: 'switch', opts: () => [['', 'One day'], ['Yes', 'Multi day']], def: () => '' }] : []).concat([
   { k: 'date', label: 'Pickup date', type: 'date', req: 1, def: today },
-  { k: 'time', label: 'Pickup time', type: 'time', req: 1 },
+  { k: 'endDate', label: 'Last day', type: 'date', req: 1, show: isM },
+  { k: 'time', label: 'Pickup time', type: 'time', req: 1, hint: r => isM(r) ? 'Start time each day.' : '' },
+  { k: 'endTime', label: 'Daily end time', type: 'time', req: 1, show: isM, hint: () => 'The car is free for other trips after this.' },
   { k: 'tripType', label: 'Trip type', type: 'select', req: 1, opts: () => opts(S.data.lists.tripType) },
-  { k: 'hours', label: 'Estimated hours', type: 'number', req: 1, hint: () => 'Blocks the car and driver on the calendar.' },
+  { k: 'hours', label: 'Estimated hours', type: 'number', req: 1, show: r => !isM(r), hint: () => 'Blocks the car and driver on the calendar.' },
   { k: 'from', label: 'Pickup', req: 1 }, { k: 'to', label: 'Drop', req: 1 },
   { k: 'flight', label: 'Flight no', show: r => r.tripType === 'Airport transfer' },
   { k: 'pax', label: 'Passengers', type: 'number' },
@@ -1040,21 +1164,25 @@ const BK_FIELDS = () => [
   { sec: 'Car and driver' },
   { k: 'car', label: 'Car', type: 'select', none: 'Not assigned yet', opts: () => carOpts(), hint: r => freeHint(r, 'car') },
   { k: 'driver', label: 'Driver', type: 'select', none: 'Not assigned yet', opts: () => driverOpts(), hint: r => freeHint(r, 'driver') },
+  { block: 'dayPlan' },
   { sec: 'Fare and status' },
-  { k: 'fare', label: 'Quoted fare (₹)', type: 'number' }, { k: 'advance', label: 'Advance received (₹)', type: 'number' },
-  { k: 'status', label: 'Status', type: 'select', req: 1, opts: () => opts(bkStatuses()), def: () => 'Confirmed' },
+  { k: 'fareBasis', label: 'Fare basis', type: 'select', req: 1, opts: () => opts(S.data.lists.fareBasis || []), def: () => 'One total', show: isM },
+  { k: 'dayRate', label: 'Rate per day (₹)', type: 'number', show: r => isM(r) && r.fareBasis === 'Rate per day' },
+  { k: 'fare', label: 'Quoted fare (₹)', type: 'number', show: r => !isM(r) || r.fareBasis !== 'Rate per day', hint: r => isM(r) ? 'Total for the whole trip.' : '' }, { k: 'advance', label: 'Advance received (₹)', type: 'number', show: r => !isM(r) },
+  { k: 'status', label: 'Status', type: 'select', req: 1, opts: () => opts(bkStatuses()), def: () => 'Confirmed', hint: r => isM(r) ? 'Becomes Completed by itself once every day is recorded.' : '' },
   { k: 'cancelReason', label: 'Reason', show: r => r.status === 'Cancelled' || r.status === 'No show' },
+  { block: 'payBox' },
   { k: 'notes', label: 'Notes', type: 'textarea', full: 1 }
-];
+]);
 function freeHint(r, key) {
   if (!r[key] || !r.date || !r.time) return '';
   const c = clashes(Object.assign({ status: r.status || 'Confirmed', hours: r.hours, tripType: r.tripType }, r), key);
-  return c.length ? 'Busy: ' + c.map(o => o.time + '–' + bkEnd(o) + ' ' + o.customerName).join('; ') : 'Free at this time.';
+  return c.length ? 'Busy: ' + c.map(o => o._when + '–' + bkEnd(o) + ' ' + o.customerName).join('; ') : isM(r) ? 'Free on all these days.' : 'Free at this time.';
 }
 
 function renderBooking(app, mode, arg) {
-  const editing = mode === 'edit' ? (S.data.bookings || []).find(b => String(b.id) === String(arg)) : null;
-  if (mode === 'edit' && !editing) { location.hash = '#/calendar'; return; }
+  const editing = mode === 'edit' || mode === 'pay' ? (S.data.bookings || []).find(b => String(b.id) === String(arg)) : null;
+  if ((mode === 'edit' || mode === 'pay') && !editing) { location.hash = '#/calendar'; return; }
   const fields = BK_FIELDS();
   const rec = editing ? Object.assign({}, editing) : {};
   if (!editing) {
@@ -1073,11 +1201,69 @@ function renderBooking(app, mode, arg) {
   bindShell();
   const form = $('#bkForm');
   if (editing) form.dataset.hrsTouched = '1';
+  if (editing && !isM(editing)) { if (form.elements.fareBasis) form.elements.fareBasis.value = 'One total'; }
+  const plan = {}; if (editing) mbPlan(editing).forEach(p => { plan[p.date] = p; });
+  let pays = editing ? mbPays(editing).slice().sort((a, b) => a.date.localeCompare(b.date)) : [];
+  const newPay = () => ({ id: newId('PY'), date: today(), amount: '', paymentMode: '', note: '' });
+  const readDays = () => { // keeps what was typed for a day even if the dates change and change back
+    $$('.dayr', form).forEach(box => { const o = { date: box.dataset.day }; $$('[data-df]', box).forEach(i => { o[i.dataset.df] = i.type === 'checkbox' ? (i.checked ? 'Yes' : '') : i.value.trim(); }); plan[o.date] = o; });
+  };
+  const readPays = () => { pays = $$('.payr', form).map(box => { const o = { id: box.dataset.pay }; $$('[data-pf]', box).forEach(i => { o[i.dataset.pf] = i.value.trim(); }); return o; }); };
+  const daysIn = r => { const out = []; if (r.date && r.endDate > r.date) for (let d = r.date; d <= r.endDate && out.length < 60; d = addDays(d, 1)) out.push(d); return out; };
+  const pick = (list, v, none) => `<option value="">${none}</option>` + list.map(x => `<option value="${h(x[0])}"${String(x[0]) === String(v || '') ? ' selected' : ''}>${h(x[1])}</option>`).join('');
+  const drawDays = r => {
+    const days = daysIn(r), key = days.join(), el = $('#dayPlan');
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    el.innerHTML = days.length ? `<div class="sec">Day by day (optional)</div><div>${days.map((d, i) => { const p = plan[d] || {}, edge = i === 0 || i === days.length - 1, own = p.time || p.endTime || p.car || p.driver, off = p.off === 'Yes' && !edge;
+      return `<div class="dayr${off ? ' off' : ''}" data-day="${d}"><div class="dh"><span>${weekday(d).slice(0, 3)}, ${dShort(d)}</span>${edge ? '' : `<label><input type="checkbox" data-df="off"${off ? ' checked' : ''}>No cab this day</label>`}</div>
+        <div class="db"><input data-df="route" value="${h(p.route || '')}" placeholder="Plan, for example Kumbhalgarh" autocomplete="off" aria-label="Plan for ${dShort(d)}">
+        <details${own ? ' open' : ''}><summary>Different time, car or driver</summary><div class="grid">
+          <div class="f"><label>Start time</label><input type="time" data-df="time" value="${h(p.time || '')}"></div><div class="f"><label>End time</label><input type="time" data-df="endTime" value="${h(p.endTime || '')}"></div>
+          <div class="f"><label>Car</label><select data-df="car">${pick(carOpts(!!p.car), p.car, 'Same as booking')}</select></div><div class="f"><label>Driver</label><select data-df="driver">${pick(driverOpts(!!p.driver), p.driver, 'Same as booking')}</select></div></div></details></div></div>`; }).join('')}</div>` : '';
+  };
+  const drawPays = () => {
+    $('#payBox').innerHTML = `<div class="sec">Payments</div><div id="payList">${pays.map((p, i) => `<div class="stop payr" data-pay="${h(p.id)}"><div class="stophead"><b>Payment ${i + 1}</b><button type="button" class="btn sm danger" data-rmpay="${i}">Remove</button></div><div class="grid">
+      <div class="f"><label>Date <span class="req">*</span></label><input type="date" data-pf="date" value="${h(p.date)}"></div><div class="f"><label>Amount (₹) <span class="req">*</span></label><input type="text" inputmode="decimal" data-pf="amount" value="${h(p.amount)}" autocomplete="off"></div>
+      <div class="f"><label>Payment mode <span class="req">*</span></label><select data-pf="paymentMode">${pick(opts(S.data.lists.paymentMode), p.paymentMode, 'Select')}</select></div><div class="f"><label>Note</label><input data-pf="note" value="${h(p.note || '')}" placeholder="Advance, balance" autocomplete="off"></div></div></div>`).join('') || '<p class="muted small" style="margin:0">No payment yet.</p>'}</div>
+      <div><button type="button" class="btn sm ghost" id="addPay">Add payment</button></div><div class="live" id="payLive"></div>`;
+  };
+  drawPays();
+  const full = () => { // the form as a booking, with its days and payments
+    const r = readForm(form, fields); r.id = editing ? editing.id : '_new';
+    if (isM(r)) { drawDays(r); readDays(); readPays(); const inside = daysIn(r); r.days = inside.map(d => plan[d]).filter(Boolean); r.pays = pays; }
+    return r;
+  };
+  form.addEventListener('click', e => {
+    const sw = e.target.closest('[data-sw]'), rm = e.target.closest('[data-rmpay]');
+    if (sw) {
+      if (editing && isM(editing) && mbRecs(editing.id).length && sw.dataset.v !== 'Yes') { toast('This trip has recorded entries, so it stays multi day.', 4000); return; }
+      form.elements[sw.dataset.sw].value = sw.dataset.v;
+      $$('[data-sw]', form).forEach(x => { x.classList.toggle('on', x === sw); x.setAttribute('aria-pressed', x === sw); });
+      if (sw.dataset.v === 'Yes') { // carry over what is already typed
+        const el = form.elements;
+        if (!el.endDate.value && el.date.value) el.endDate.value = addDays(el.date.value, 1);
+        if (!el.endTime.value) el.endTime.value = '19:00';
+        if (!el.time.value) el.time.value = '09:00';
+        if (n(el.advance.value) && !pays.length) { pays = [Object.assign(newPay(), { amount: el.advance.value, note: 'Advance' })]; drawPays(); }
+      }
+      refresh('multi');
+    }
+    if (rm) { readPays(); pays.splice(Number(rm.dataset.rmpay), 1); drawPays(); refresh(); }
+    if (e.target.id === 'addPay') { readPays(); pays.push(newPay()); drawPays(); refresh(); const b = $$('.payr', form).pop(); b.querySelector('[data-pf="amount"]').focus(); }
+  });
   const refresh = changed => {
     if (changed === 'tripType' && !form.dataset.hrsTouched && BK_HOURS[form.elements.tripType.value]) setVal(form, 'hours', BK_HOURS[form.elements.tripType.value]);
     if (changed === 'hours') form.dataset.hrsTouched = '1';
-    const r = readForm(form, fields);
-    r.id = editing ? editing.id : '_new';
+    const r = full(), m = isM(r);
+    ['dayPlan', 'payBox'].forEach(k => $('#' + k).classList.toggle('hidden', !m));
+    $$('.dayr', form).forEach(x => x.classList.toggle('off', (plan[x.dataset.day] || {}).off === 'Yes'));
+    if (m) {
+      const nd = mbDays(r).length, tot = r.fareBasis === 'Rate per day' ? n(r.dayRate) * nd : n(r.fare), paid = mbPaid(r);
+      $('#payLive').innerHTML = `<span class="pill">Cab days <b>${nd}</b></span><span class="pill">Fare <b>${inr(tot)}</b></span><span class="pill good">Paid <b>${inr(paid)}</b></span><span class="pill${tot > paid ? ' bad' : ''}">${paid > tot && tot ? 'Paid over the fare' : 'Balance'} <b>${inr(Math.abs(tot - paid))}</b></span>`;
+    }
+    const dl = form.querySelector('[data-k="date"] label'), tl = form.querySelector('[data-k="time"] label');
+    dl.firstChild.textContent = m ? 'First day ' : 'Pickup date '; tl.firstChild.textContent = m ? 'Daily start time ' : 'Pickup time ';
     fields.forEach(f => {
       if (!f.k) return;
       const box = form.querySelector(`[data-k="${f.k}"]`);
@@ -1085,15 +1271,16 @@ function renderBooking(app, mode, arg) {
       if (f.hint) form.querySelector(`[data-hint="${f.k}"]`).textContent = f.hint(r);
     });
     const c = clashes(r);
-    $('#clashMsg').innerHTML = c.length ? `<div class="msg warn">Clashes with ${c.map(o => h(o.time + '–' + bkEnd(o) + ' ' + o.customerName + ' (' + (o.car === r.car && r.car ? 'same car' : 'same driver') + ')')).join('; ')}. You can still save.</div>` : '';
+    $('#clashMsg').innerHTML = c.length ? `<div class="msg warn">Clashes with ${c.map(o => h(o._when + '–' + bkEnd(o) + ' ' + o.customerName + ' (' + o._same + ')')).join('; ')}. You can still save.</div>` : '';
   };
-  form.addEventListener('input', e => { if (e.target.name) { e.target.closest('.f').classList.remove('err'); $('#formMsg').innerHTML = ''; refresh(e.target.name); } });
-  form.addEventListener('change', e => { if (e.target.name) refresh(e.target.name); });
+  form.addEventListener('input', e => { if (e.target.name) { e.target.closest('.f').classList.remove('err'); $('#formMsg').innerHTML = ''; refresh(e.target.name); } else if (e.target.dataset.df || e.target.dataset.pf) { $('#formMsg').innerHTML = ''; refresh(); } });
+  form.addEventListener('change', e => { if (e.target.name) refresh(e.target.name); else if (e.target.dataset.df || e.target.dataset.pf) refresh(); });
   refresh();
+  if (mode === 'pay' && isM(editing)) $('#addPay').click();
 
   form.onsubmit = async ev => {
     ev.preventDefault();
-    const r = readForm(form, fields);
+    const r = full();
     let missing = null;
     fields.forEach(f => {
       if (!f.k || !f.req) return;
@@ -1101,8 +1288,13 @@ function renderBooking(app, mode, arg) {
       if (box.classList.contains('hidden')) return;
       if (r[f.k] === '') { box.classList.add('err'); if (!missing) missing = f; }
     });
-    fields.forEach(f => { if (f.k && f.show && !f.show(r)) r[f.k] = ''; });
-    if (missing) { $('#formMsg').innerHTML = `<div class="msg bad">${h(missing.label)} is required.</div>`; form.elements[missing.k].focus(); return; }
+    fields.forEach(f => { if (f.k && f.show && !f.show(Object.assign({}, r, { [f.k]: r[f.k] }))) r[f.k] = ''; });
+    if (missing) { $('#formMsg').innerHTML = `<div class="msg bad">${h(missing.k === 'time' && isM(r) ? 'Daily start time' : missing.label)} is required.</div>`; form.elements[missing.k].focus(); return; }
+    if (isM(r)) {
+      if (r.endDate <= r.date) { $('#formMsg').innerHTML = '<div class="msg bad">Last day must be after the first day.</div>'; form.elements.endDate.focus(); return; }
+      const bad = r.pays.findIndex(p => !p.date || !n(p.amount) || !p.paymentMode);
+      if (bad >= 0) { $('#formMsg').innerHTML = `<div class="msg bad">Payment ${bad + 1}: date, amount and payment mode are required.</div>`; return; }
+    }
     const isNew = !editing;
     r.id = isNew ? newId('BK') : editing.id;
     const payload = { table: 'bookings', record: r, isNew };
@@ -1125,6 +1317,50 @@ function renderBooking(app, mode, arg) {
     try { await api('remove', { table: 'bookings', id: editing.id }); removeRecord('bookings', editing.id); toast('Booking deleted'); location.hash = back; }
     catch (err) { del.disabled = false; toast(err.message, 4000); }
   };
+}
+
+/* ---------- record a multi day trip: once for the whole trip, or day by day ---------- */
+function mbBanner(rec) {
+  const b = (S.data.bookings || []).find(x => x.id === rec.bookingId); if (!b) return '';
+  const v = rec.multi === 'Day' ? bkOn(b, rec.date) : null;
+  return `<div class="msg good" style="margin:0 0 12px;background:var(--accent-soft);color:#1e3a8a"><b>${h(b.customerName)}</b> · ${h(b.from)} to ${h(b.to)}<br>${v ? `Day ${v._n} of ${v._of}, ${fmtDate(rec.date)}${v.route ? ' · ' + h(v.route) : ''}` : `Whole trip, ${dRange(b)}. Enter the first day's start readings and the last day's end readings.`}<br><span class="small">Fare and payments stay on the booking.</span></div>`;
+}
+// why the whole trip cannot be recorded with one set of readings ('' if it can)
+function onceBlocked(b) {
+  const days = mbDays(b), cars = Array.from(new Set(days.map(d => d.car).filter(Boolean)));
+  if (cars.length > 1) return 'The car changes during this trip, so record it day by day.';
+  const car = cars[0], from = b.date + ' ' + b.time, to = b.endDate + ' ' + days[days.length - 1].endTime;
+  const inside = (d, t) => (d + ' ' + (t || '12:00')) > from && (d + ' ' + (t || '12:00')) < to;
+  if (car && (S.data.trips.some(r => r.car === car && r.bookingId !== b.id && inside(r.date, r.startTime)) || S.data.platform.some(r => r.car === car && r.date > b.date && r.date < b.endDate)
+    || S.data.bookings.some(o => o.id !== b.id && bkActive(o) && bkViews(o).some(v => v.car === car && inside(v.date, v.time))))) return 'This car did other trips in between, so record it day by day.';
+  if (b.endDate > today()) return 'Available on the last day, ' + dShort(b.endDate) + '.';
+  return '';
+}
+function renderRecord(app, id) {
+  const b = (S.data.bookings || []).find(x => String(x.id) === String(id));
+  if (!b || b.multi !== 'Yes') { location.hash = '#/calendar'; return; }
+  const days = mbDays(b), recs = mbRecs(b.id), once = recs.find(r => r.multi === 'Once'), why = recs.length ? '' : onceBlocked(b);
+  const recLine = r => `<div class="l2">${num(r.km)} km · ${h(D.carLabel(r.car))} · ${h(D.driverLabel(r.driver))} · battery ${h(r.socStart)}% to ${h(r.socEnd)}% · costs ${inr(r.tripCosts)}</div>`;
+  const edit = r => `<button class="btn sm ghost" type="button" data-redit="${h(r.id)}">Edit</button>`;
+  app.innerHTML = shell('calendar', `<p style="margin:0 0 8px"><a class="small muted" href="#/calendar/${b.date}">‹ Back to calendar</a></p>
+    <h1>${h(b.customerName)}</h1><p class="muted" style="margin:-4px 0 12px">${h(b.from)} to ${h(b.to)} · ${dRange(b)} · ${days.length} cab days${n(b.fare) ? ` · fare ${inr(b.fare)}, ${mbBalance(b) ? 'balance ' + inr(mbBalance(b)) : 'fully paid'}` : ''}</p>
+    ${once ? `<div class="card"><div class="row"><div class="main"><div class="l1">Whole trip<span class="tag good">recorded once</span></div>${recLine(once)}</div><div class="btns">${edit(once)}</div></div></div>`
+    : `${recs.length ? '' : `<h2>Once for the whole trip</h2><div class="card"><div class="row"><div class="main"><div class="l1">One set of kms, battery % and expenses</div><div class="l2">${why ? h(why) : 'First day start to last day end.'}</div></div>${why ? '' : '<button class="btn sm" type="button" id="recOnce">Record once</button>'}</div></div>`}
+      <h2>Day by day</h2><div class="card"><div class="rows">${days.map((d, i) => `<div class="row"><div class="main"><div class="l1">Day ${i + 1} · ${weekday(d.date)}, ${fmtDate(d.date)}${d.rec ? '<span class="tag good">recorded</span>' : ''}</div>${d.route ? `<div class="l2">Plan: ${h(d.route)}</div>` : ''}${d.rec ? recLine(d.rec) : `<div class="l2">${h(d.time)}–${h(d.endTime)} · ${d.car ? h(D.carLabel(d.car)) : 'No car yet'} · ${d.driver ? h(D.driverLabel(d.driver)) : 'No driver yet'}</div>`}</div>
+        <div class="btns">${d.rec ? edit(d.rec) : d.date <= today() ? `<button class="btn sm" type="button" data-rday="${d.date}">Record day</button>` : '<span class="small muted">upcoming</span>'}</div></div>`).join('')}</div></div>`}
+    <div class="actions"><a class="btn ghost" href="#/booking/edit/${h(b.id)}">Edit booking</a><a class="btn ghost" href="#/booking/pay/${h(b.id)}">Add payment</a></div>`);
+  bindShell();
+  const go = x => { S.edit = null; S.odoConfirm = false; S.prefill = Object.assign({ _kind: 'trip', bookingId: b.id }, x); location.hash = '#/input/trip'; };
+  const f = days[0], l = days[days.length - 1];
+  if ($('#recOnce')) $('#recOnce').onclick = () => {
+    const car = f.car || l.car, log = (d, last) => { const x = (S.data.driverlogs || []).filter(g => g.car === car && istDay(g.startAt) === d).sort((p, q) => String(p.startAt).localeCompare(String(q.startAt))); return x[last ? x.length - 1 : 0]; };
+    const a = log(f.date), z = log(l.date, true), x = { multi: 'Once', date: b.date, startTime: b.time, car, driver: b.driver || f.driver };
+    if (a) { x.odoStart = logVal(a, 'startOdo'); x.socStart = logVal(a, 'startSoc'); }
+    if (z && logVal(z, 'endOdo') !== '' && logVal(z, 'endOdo') !== undefined) { x.odoEnd = logVal(z, 'endOdo'); x.socEnd = logVal(z, 'endSoc'); }
+    go(x);
+  };
+  $$('[data-rday]').forEach(x => x.onclick = () => { const d = days.find(y => y.date === x.dataset.rday); go({ multi: 'Day', date: d.date, startTime: d.time, car: d.car, driver: d.driver }); });
+  $$('[data-redit]').forEach(x => x.onclick = () => { const r = recs.find(y => y.id === x.dataset.redit); S.edit = Object.assign({ _kind: 'trip' }, r); S.odoConfirm = !!r.odoNote; location.hash = '#/input/trip'; });
 }
 
 /* =====================================================================
@@ -1207,12 +1443,47 @@ function periodRange(f) {
   return ['0000-01-01', '9999-12-31'];
 }
 
+/* Trips as the reports see them. A multi day booking gives one trip per cab day up to today, each with an equal share of the fare.
+   Its records carry only kms and costs (_mrec). A trip recorded once has those split equally over its days (_part). */
+const ride = r => !r._mrec;
+function allTrips() {
+  const out = [], t = today(), byId = {};
+  (S.data.bookings || []).forEach(b => {
+    if (b.multi !== 'Yes') return;
+    byId[b.id] = b;
+    if (b.status !== 'Confirmed' && b.status !== 'Completed') return;
+    const days = mbDays(b);
+    days.forEach((d, i) => { if (d.date <= t) out.push({ id: b.id, _mb: 1, date: d.date, car: d.car, driver: d.driver, from: b.from, to: b.to, customerName: b.customerName, fare: n(b.fare) / days.length, km: 0, tripCosts: 0, _n: i + 1, _of: days.length, createdAt: b.createdAt }); });
+  });
+  S.data.trips.forEach(r => {
+    if (!r.multi) { out.push(r); return; }
+    const b = byId[r.bookingId], days = b ? mbDays(b) : [];
+    if (r.multi !== 'Once' || !days.length) { out.push(Object.assign({}, r, { _mrec: 1 })); return; }
+    const keys = ['toll', 'parking', 'stateTax', 'fastCharging', 'driverFood', 'otherExp', 'driverPay', 'commission', 'tripCosts'];
+    days.forEach(d => {
+      const costs = Object.assign({}, r, { _mrec: 1, _part: 1, date: d.date }); // costs belong to the driver on the record
+      keys.forEach(k => { costs[k] = n(r[k]) / days.length; });
+      costs.km = n(r.km) / days.length;
+      if (String(d.driver) !== String(r.driver)) { // kms go to whoever drove that day
+        const kms = Object.assign({}, costs, { driver: d.driver, commissionDriver: '', commissionTo: '' }); keys.forEach(k => { kms[k] = 0; }); out.push(kms); costs.km = 0;
+      }
+      out.push(costs);
+    });
+  });
+  return out;
+}
+function multiDues() { // the full balance is due as soon as the trip starts
+  const t = today();
+  return (S.data.bookings || []).filter(b => b.multi === 'Yes' && (b.status === 'Confirmed' || b.status === 'Completed') && b.date <= t && mbBalance(b) > 0)
+    .map(b => { const d = mbDays(b)[0]; return { t: { id: b.id, _mb: 1, date: b.date, from: b.from, to: b.to, customerName: b.customerName, car: b.car || d.car, driver: b.driver || d.driver }, due: mbBalance(b) }; });
+}
+
 function compute(f) {
   const [a, b] = periodRange(f);
   const inR = r => r.date >= a && r.date <= b;
   const byCar = r => !f.car || r.car === f.car;
   const byDrv = r => !f.driver || String(r.driver) === f.driver;
-  const trips = S.data.trips.filter(r => inR(r) && byCar(r) && byDrv(r));
+  const trips = allTrips().filter(r => inR(r) && byCar(r) && byDrv(r));
   const plat = S.data.platform.filter(r => inR(r) && byCar(r) && byDrv(r));
   const exps = S.data.expenses.filter(r => inR(r) && (!f.car || r.car === f.car) && byDrv(r));
   const sum = (l, k) => l.reduce((x, r) => x + n(r[k]), 0);
@@ -1225,7 +1496,7 @@ function compute(f) {
   const km = sum(trips, 'km') + sum(plat, 'km');
 
   // dues and cash (as of now, not period bound)
-  const dues = S.data.trips.map(t => ({ t, due: tripDue(t) })).filter(x => x.due > 0 && byCar(x.t) && byDrv(x.t));
+  const dues = S.data.trips.map(t => ({ t, due: tripDue(t) })).concat(multiDues()).filter(x => x.due > 0 && byCar(x.t) && byDrv(x.t));
   const drivers = D.drivers(true).filter(d => !f.driver || String(d.id) === f.driver);
   const cash = drivers.map(d => ({ d, cash: driverCash(d.id) }));
 
@@ -1291,13 +1562,24 @@ const KIND = { trips: 'trip', platform: 'platform', expenses: 'expense', settlem
 // value shown, panel title, entries, unit for the total ('inr' default, or 'km', 'trips', 'rides', 'entries')
 function dr(text, title, items, unit) {
   if (!items || !items.length) return text;
+  items = joinParts(items);
   DR.push({ title, items, unit: unit || 'inr' });
   return `<span class="dr" role="button" tabindex="0" data-dr="${DR.length - 1}">${text}</span>`;
+}
+// a trip recorded once shows as one line, not one line per day
+function joinParts(items) {
+  const seen = {}, out = [];
+  items.forEach(x => {
+    if (!x.r._part) { out.push(x); return; }
+    const k = x.r.id + '|' + x.r.driver + '|' + x.l1;
+    if (seen[k]) seen[k].amt += x.amt; else out.push(seen[k] = Object.assign({}, x));
+  });
+  return out;
 }
 const drSum = items => items.reduce((a, x) => a + n(x.amt), 0);
 const drv = (title, items, unit) => dr(unit === 'km' || unit === 'rides' ? num(drSum(items)) : inr(drSum(items)), title, items, unit);
 const IT = {
-  trip: (r, amt, what, show) => ({ table: 'trips', r, amt, show, l1: `${r.from} to ${r.to}${what ? ' · ' + what : ''}` }),
+  trip: (r, amt, what, show) => ({ table: r._mb ? 'bookings' : 'trips', r, amt, show, l1: `${r._mb || r._mrec ? r.customerName + ' · ' : ''}${r.from} to ${r.to}${r._of ? ` · day ${r._n} of ${r._of}` : ''}${what ? ' · ' + what : ''}` }),
   plat: (r, amt, what, show) => ({ table: 'platform', r, amt, show, l1: `Uber and Rapido day · ${num(r.rides)} rides${what ? ' · ' + what : ''}` }),
   exp: (e, amt) => ({ table: 'expenses', r: e, amt: amt === undefined ? n(e.amount) : amt, l1: `${e.category}${e.note ? ' · ' + e.note : ''}` }),
   set: (s, amt) => ({ table: 'settlements', r: s, amt, l1: `${s.type}${s.platform ? ' · ' + s.platform : ''}${s.notes ? ' · ' + s.notes : ''}` })
@@ -1337,6 +1619,7 @@ function openDrill(i) {
       const rec = S.data[x.table].find(r => String(r.id) === String(x.r.id));
       if (!rec) { toast('This entry no longer exists.'); return; }
       close();
+      if (x.table === 'bookings') { location.hash = '#/booking/edit/' + rec.id; return; }
       S.edit = Object.assign({ _kind: KIND[x.table] }, rec); S.odoConfirm = !!rec.odoNote;
       location.hash = '#/input/' + KIND[x.table];
       window.scrollTo(0, 0);
@@ -1353,7 +1636,7 @@ function secSummary(c) {
   const pItems = S.data.platform.filter(r => c.byCar(r) && n(r.appCollected)).map(r => IT.plat(r, n(r.appCollected), 'paid in app'))
     .concat(S.data.settlements.filter(s => s.type === 'Platform payout received').map(s => IT.set(s, -n(s.amount))));
   const payoutsDue = drSum(pItems);
-  const fareItems = c.trips.map(r => IT.trip(r, n(r.fare), 'fare'));
+  const fareItems = c.trips.filter(ride).map(r => IT.trip(r, n(r.fare), 'fare'));
   const earnItems = c.plat.map(r => IT.plat(r, n(r.earnings), 'earnings'));
   const tcItems = costItems(c.trips, c.plat, []);
   const exItems = c.exps.map(e => IT.exp(e));
@@ -1361,14 +1644,14 @@ function secSummary(c) {
   const dueItems = c.dues.map(x => IT.trip(x.t, x.due, 'due'));
   return `<div class="tiles">
     ${tile('Operating profit', signed(c.profit), '', true)}${tile('Income', dr(inr(c.income), 'Income', fareItems.concat(earnItems)))}${tile('Expenses', dr(inr(c.expenses), 'Expenses', tcItems.concat(exItems)))}${tile('Margin', c.income ? margin + '%' : '0%', margin < 0 ? 'bad' : 'good')}
-    ${tile('Direct trips', dr(num(c.trips.length), 'Direct trips', c.trips.map(r => IT.trip(r, 1, '', inr(r.fare))), 'trips'))}${tile('KM driven', dr(num(c.km), 'KM driven', kmItems, 'km'))}${tile('Platform payouts due', dr(inr(payoutsDue), 'Platform payouts due (all time)', pItems))}${tile('Customer dues', dr(inr(dueTotal), 'Customer dues', dueItems), dueTotal > 0 ? 'bad' : '')}
+    ${tile('Direct trips', dr(num(c.trips.filter(ride).length), 'Direct trips', c.trips.filter(ride).map(r => IT.trip(r, 1, '', inr(r.fare))), 'trips'))}${tile('KM driven', dr(num(c.km), 'KM driven', kmItems, 'km'))}${tile('Platform payouts due', dr(inr(payoutsDue), 'Platform payouts due (all time)', pItems))}${tile('Customer dues', dr(inr(dueTotal), 'Customer dues', dueItems), dueTotal > 0 ? 'bad' : '')}
   </div>
   <h2>Where the money came from and went</h2>
   ${table(['', 'Amount'], [
     tr(['Direct trip fares', dr(inr(c.fares), 'Direct trip fares', fareItems)]), tr(['Uber and Rapido earnings', dr(inr(c.earnings), 'Uber and Rapido earnings', earnItems)]), tr(['Total income', dr(inr(c.income), 'Total income', fareItems.concat(earnItems))], 'tot'),
     tr(['Trip costs (toll, charging, driver pay and more)', dr(inr(c.tripCosts), 'Trip costs', tcItems)]), tr(['Other expenses', dr(inr(c.expTotal), 'Other expenses', exItems)]), tr(['Total expenses', dr(inr(c.expenses), 'Total expenses', tcItems.concat(exItems))], 'tot'),
     tr(['Operating profit', signed(c.profit)], 'tot')])}
-  <p class="note">Operating P&amp;L: excludes car purchase, EMI, depreciation, GST, partner commission and settlements. Customer dues and cash with drivers are as of today.</p>`;
+  <p class="note">Operating P&amp;L: excludes car purchase, EMI, depreciation, GST, partner commission and settlements. Customer dues and cash with drivers are as of today. A multi day booking counts as one trip per cab day, up to today, with its fare split equally across those days.</p>`;
 }
 
 function monthsOf(c) {
@@ -1386,10 +1669,10 @@ function secPL(c) {
   const pick = (list, m) => m ? by(list, m) : list;
   const when = m => m ? fmtMonth(m) : 'all months shown';
   const row = (label, itemsFn, cls) => lines.push(tr([label].concat(months.concat([null]).map(m => drv(label + ' · ' + when(m), itemsFn(m)))), cls));
-  const incItems = m => pick(c.trips, m).map(r => IT.trip(r, n(r.fare), 'fare')).concat(pick(c.plat, m).map(r => IT.plat(r, n(r.earnings), 'earnings')));
+  const incItems = m => pick(c.trips, m).filter(ride).map(r => IT.trip(r, n(r.fare), 'fare')).concat(pick(c.plat, m).map(r => IT.plat(r, n(r.earnings), 'earnings')));
   const expItems = m => costItems(pick(c.trips, m), pick(c.plat, m), pick(c.exps, m));
   const inc = m => drSum(incItems(m)), exp = m => drSum(expItems(m));
-  row('Direct trip fares', m => pick(c.trips, m).map(r => IT.trip(r, n(r.fare), 'fare')));
+  row('Direct trip fares', m => pick(c.trips, m).filter(ride).map(r => IT.trip(r, n(r.fare), 'fare')));
   row('Uber and Rapido earnings', m => pick(c.plat, m).map(r => IT.plat(r, n(r.earnings), 'earnings')));
   row('Total income', incItems, 'tot');
   const tlabels = { toll: 'Toll', parking: 'Parking', stateTax: 'State or permit tax', fastCharging: 'Public charging', driverFood: 'Driver food or allowance', otherExp: 'Other trip expense', driverPay: 'Driver pay on trips', commission: 'Commission' };
@@ -1437,9 +1720,9 @@ function secCars(c, f) {
     const t = c.trips.filter(r => r.car === car.id), p = c.plat.filter(r => r.car === car.id), e = c.exps.filter(r => r.car === car.id);
     const gap = unrecordedKm(car.id, r => c.inR(r));
     const it = {
-      trips: t.map(r => IT.trip(r, 1, '', inr(r.fare))),
+      trips: t.filter(ride).map(r => IT.trip(r, 1, '', inr(r.fare))),
       km: t.filter(r => n(r.km)).map(r => IT.trip(r, n(r.km))).concat(p.filter(r => n(r.km)).map(r => IT.plat(r, n(r.km)))),
-      direct: t.map(r => IT.trip(r, n(r.fare), 'fare')),
+      direct: t.filter(ride).map(r => IT.trip(r, n(r.fare), 'fare')),
       plat: p.map(r => IT.plat(r, n(r.earnings), 'earnings')),
       cost: costItems(t, p, e)
     };
@@ -1447,7 +1730,7 @@ function secCars(c, f) {
     gapT += gap;
     const km = drSum(it.km), direct = drSum(it.direct), plat = drSum(it.plat), cost = drSum(it.cost);
     const name = car.nickname || car.id;
-    return tr([h(name) + `<div class="small muted">${h(car.id)}</div>`, dr(num(t.length), name + ' · trips', it.trips, 'trips'), dr(num(km), name + ' · KM', it.km, 'km'),
+    return tr([h(name) + `<div class="small muted">${h(car.id)}</div>`, dr(num(it.trips.length), name + ' · trips', it.trips, 'trips'), dr(num(km), name + ' · KM', it.km, 'km'),
       gap ? `<span style="color:var(--warn)">${num(gap)}</span>` : '0', dr(inr(direct), name + ' · direct income', it.direct), dr(inr(plat), name + ' · Uber and Rapido', it.plat),
       dr(inr(cost), name + ' · costs', it.cost), signed(direct + plat - cost), perKm(direct + plat, km)]);
   });
@@ -1465,7 +1748,7 @@ function secCars(c, f) {
 
 /* everything a driver was paid, as entries: trip pay and food, driver expenses, commission paid on the trip (on call drivers) */
 function payItems(d, trips, exps, commTrips) {
-  return trips.filter(r => n(r.driverPay) + n(r.driverFood)).map(r => IT.trip(r, n(r.driverPay) + n(r.driverFood), [n(r.driverPay) ? 'driver pay ' + inr(r.driverPay) : '', n(r.driverFood) ? 'food ' + inr(r.driverFood) : ''].filter(Boolean).join(', ')))
+  return trips.filter(r => n(r.driverPay) + n(r.driverFood)).map(r => IT.trip(r, n(r.driverPay) + n(r.driverFood), r._part ? 'driver pay and food' : [n(r.driverPay) ? 'driver pay ' + inr(r.driverPay) : '', n(r.driverFood) ? 'food ' + inr(r.driverFood) : ''].filter(Boolean).join(', ')))
     .concat(exps.map(e => IT.exp(e)))
     .concat(d.type === 'Permanent' ? [] : commTrips.map(r => IT.trip(r, n(r.commission), 'commission paid on trip')));
 }
@@ -1477,14 +1760,14 @@ function secDrivers(c, f) {
     const e = c.exps.filter(r => String(r.driver) === String(d.id) && r.group === 'Driver');
     const ct = c.trips.filter(r => String(r.commissionDriver) === String(d.id) && n(r.commission));
     const it = {
-      trips: t.map(r => IT.trip(r, 1, '', inr(r.fare))),
+      trips: t.filter(ride).map(r => IT.trip(r, 1, '', inr(r.fare))),
       rides: p.map(r => IT.plat(r, n(r.rides))),
       km: t.filter(r => n(r.km)).map(r => IT.trip(r, n(r.km))).concat(p.filter(r => n(r.km)).map(r => IT.plat(r, n(r.km)))),
-      income: t.map(r => IT.trip(r, n(r.fare), 'fare')).concat(p.map(r => IT.plat(r, n(r.earnings), 'earnings'))),
+      income: t.filter(ride).map(r => IT.trip(r, n(r.fare), 'fare')).concat(p.map(r => IT.plat(r, n(r.earnings), 'earnings'))),
       pay: payItems(d, t, e, ct),
       withSalary: d.type === 'Permanent' ? ct.map(r => IT.trip(r, n(r.commission), 'commission to add to salary')) : []
     };
-    return { d, it, trips: t.length, rides: drSum(it.rides), km: drSum(it.km), income: drSum(it.income), pay: drSum(it.pay), withSalary: drSum(it.withSalary) };
+    return { d, it, trips: it.trips.length, rides: drSum(it.rides), km: drSum(it.km), income: drSum(it.income), pay: drSum(it.pay), withSalary: drSum(it.withSalary) };
   }).filter(x => x.trips || x.rides || x.pay || x.withSalary || f.driver)
     .sort((a, b) => b.income - a.income);
   return table(['Driver', 'Trips', 'Uber or Rapido rides', 'KM', 'Income generated', 'Pay received', 'Commission to add to salary'],
@@ -1503,7 +1786,7 @@ function secTolls(c) {
   const byMonth = group(x => x.date.slice(0, 7)).sort((a, b) => a[0].localeCompare(b[0]));
   const byRoute = group(x => x.route).sort((a, b) => drSum(b[1]) - drSum(a[1]));
   const items = all.map(x => x.it);
-  return `<div class="tiles">${tile('Total tolls', drv('All tolls', items), '', true)}${tile('Toll entries', dr(num(all.length), 'All tolls', items, 'entries'))}</div>
+  return `<div class="tiles">${tile('Total tolls', drv('All tolls', items), '', true)}${tile('Toll entries', dr(num(joinParts(items).length), 'All tolls', items, 'entries'))}</div>
     <h2>By car</h2>${table(['Car', 'Tolls'], byCar.map(x => { const l = x[0] === 'General' ? 'General' : D.carLabel(x[0]); return tr([h(l), drv('Tolls · ' + l, x[1])]); }))}
     <h2>By month</h2>${table(['Month', 'Tolls'], byMonth.map(x => tr([fmtMonth(x[0]), drv('Tolls · ' + fmtMonth(x[0]), x[1])])))}
     <h2>By route</h2>${table(['Route', 'Tolls'], byRoute.map(x => tr([h(x[0]), drv('Tolls · ' + x[0], x[1])])))}`;
@@ -1555,13 +1838,14 @@ function secCash(c) {
 
 function secRepo(c, f) {
   const list = D.drivers(true).filter(d => !f.driver || String(d.id) === f.driver).sort((a, b) => a.name.localeCompare(b.name));
+  const all = allTrips();
   const rows = list.map(d => {
-    const t = S.data.trips.filter(r => String(r.driver) === String(d.id));
+    const t = all.filter(r => String(r.driver) === String(d.id));
     const e = S.data.expenses.filter(x => String(x.driver) === String(d.id) && x.group === 'Driver');
-    const ct = S.data.trips.filter(r => String(r.commissionDriver) === String(d.id) && n(r.commission));
+    const ct = all.filter(r => String(r.commissionDriver) === String(d.id) && n(r.commission));
     const pay = payItems(d, t, e, ct);
     return tr([h(d.name) + (d.status === 'Inactive' ? '<span class="tag">inactive</span>' : ''), h(d.id), h(d.type), d.defaultPay !== '' ? inr(d.defaultPay) + ' ' + h(String(d.payBasis || '').toLowerCase()) : '', h(d.upi || ''),
-      dr(num(t.length), d.name + ' · lifetime trips', t.map(r => IT.trip(r, 1, '', inr(r.fare))), 'trips'), drv(d.name + ' · lifetime pay', pay)]);
+      dr(num(t.filter(ride).length), d.name + ' · lifetime trips', t.filter(ride).map(r => IT.trip(r, 1, '', inr(r.fare))), 'trips'), drv(d.name + ' · lifetime pay', pay)]);
   });
   return `<input id="repoSearch" placeholder="Search name or mobile" style="width:100%;min-height:44px;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;margin-bottom:12px;font-size:16px" oninput="filterRepo(this.value)">
     <div id="repoTable">${table(['Name', 'Mobile', 'Type', 'Default pay', 'UPI ID', 'Lifetime trips', 'Lifetime pay'], rows)}</div>
