@@ -614,9 +614,10 @@ const FORMS = {
       { k: 'ridesRapido', label: 'No of rides Rapido', type: 'number', req: 1 },
       { k: 'ridesUber', label: 'No of rides Uber', type: 'number', req: 1 },
       { sec: 'Collection' },
-      { k: 'cashCollected', label: 'Hard cash collected by driver (₹)', type: 'number', req: 1, hint: () => 'Cash rides paid in cash.' },
-      { k: 'onlineCollected', label: 'UPI collected by driver (₹)', type: 'number', req: 1, hint: () => 'Cash rides paid by UPI to the driver.' },
-      { k: 'appCollected', label: 'Paid in app (₹)', type: 'number', req: 1, full: 1, hint: () => 'Rides paid inside Uber or Rapido. The platform pays this to Aavre.' },
+      { k: 'appTotal', label: 'Total shown in app (₹)', type: 'number', req: 1, full: 1, hint: () => 'Full fare customers paid across Uber and Rapido.' },
+      { k: 'cashCollected', label: 'Hard cash collected by driver (₹)', type: 'number', req: 1, hint: () => 'All cash taken, including old Uber balances.' },
+      { k: 'onlineCollected', label: 'UPI collected by driver (₹)', type: 'number', req: 1, hint: () => 'All UPI taken by the driver.' },
+      { k: 'appCollected', label: 'Paid in app (₹)', type: 'number', ro: 1, full: 1, hint: r => { const v = platInApp(r); return v === '' ? 'Worked out for you: total minus cash and UPI.' : v < 0 ? `Driver collected ${inr(-v)} more than the total. Aavre owes this to the platform.` : 'Total minus cash and UPI. The platform pays this to Aavre.'; } },
       { k: 'driverExpense', label: 'Driver expense (₹)', type: 'number', hint: () => 'Puncture, parking etc. paid by the driver and deducted.' },
       { k: 'driverExpenseNote', label: 'Driver expense note', req: 1, show: r => n(r.driverExpense) > 0 },
       { sec: 'Odometer and battery' },
@@ -635,7 +636,9 @@ const FORMS = {
       { k: 'notes', label: 'Notes', type: 'textarea', full: 1 }
     ],
     onChange: (k, r, form) => { if (k === 'driverLogId') prefillFromLog(form, r.driverLogId); },
-    live: r => `<span class="pill">Rides <b>${num(n(r.ridesRapido) + n(r.ridesUber))}</b></span><span class="pill">Day total <b>${inr(n(r.cashCollected) + n(r.onlineCollected) + n(r.appCollected))}</b></span>
+    calc: (r, form) => { r.appCollected = platInApp(r); setVal(form, 'appCollected', r.appCollected); },
+    check: r => { const f = [['appTotal', 'Total shown in app'], ['cashCollected', 'Hard cash collected by driver'], ['onlineCollected', 'UPI collected by driver']].find(([k]) => !(Number(r[k]) >= 0)); return f ? { k: f[0], m: f[1] + ' must be a number, zero or more.' } : null; },
+    live: r => `<span class="pill">Rides <b>${num(n(r.ridesRapido) + n(r.ridesUber))}</b></span><span class="pill">Day total <b>${inr(r.appTotal)}</b></span>
       <span class="pill">KM <b>${r.odoEnd && r.odoStart ? num(n(r.odoEnd) - n(r.odoStart)) : '0'}</b></span><span class="pill">Driver hands over <b>${inr(n(r.cashCollected) + n(r.onlineCollected) - n(r.driverExpense))}</b></span>${(r.chargingStops || []).length ? `<span class="pill">Charging <b>${inr((r.chargingStops || []).reduce((a, st) => a + n(st.amount), 0))}</b></span>` : ''}`,
     row: r => ({ l1: `Uber ${num(r.ridesUber)} · Rapido ${num(r.ridesRapido)}<span class="tag">${num(r.rides)} rides</span>`,
       l2: `${fmtDate(r.date)} · ${h(D.carLabel(r.car))} · ${h(D.driverLabel(r.driver))} · ${num(r.km)} km · cash ${inr(r.cashCollected)} · UPI ${inr(r.onlineCollected)} · in app ${inr(r.appCollected)}${n(r.driverExpense) ? ' · driver expense ' + inr(r.driverExpense) : ''}${r.socStart !== undefined && r.socStart !== '' ? ' · battery ' + h(r.socStart) + '% to ' + h(r.socEnd) + '%' : ''}${n(r.chargingStops) ? ' · ' + n(r.chargingStops) + ' charging stop' + (n(r.chargingStops) > 1 ? 's' : '') + ' ' + inr(r.fastCharging) : ''}`, amt: inr(r.earnings) })
@@ -762,12 +765,14 @@ function fieldHtml(f, rec) {
   } else {
     const t = f.type === 'number' ? 'text' : (f.type || 'text');
     const extra = f.type === 'number' ? ' inputmode="decimal" pattern="[0-9]*[.]?[0-9]*"' : (f.type === 'tel' ? ' inputmode="tel"' : '');
-    input = `<input id="${id}" name="${f.k}" type="${t}" value="${h(v)}"${extra} autocomplete="off">`;
+    input = `<input id="${id}" name="${f.k}" type="${t}" value="${h(v)}"${extra}${f.ro ? ' readonly tabindex="-1" style="opacity:.75"' : ''} autocomplete="off">`;
   }
   const hint = f.hint ? f.hint(rec) : '';
   return `<div class="f${f.full || f.type === 'textarea' ? ' full' : ''}${show ? '' : ' hidden'}" data-k="${f.k}"><label for="${id}">${h(f.label)}${req}</label>${input}<span class="hint" data-hint="${f.k}">${h(hint)}</span></div>`;
 }
 
+// paid in app = total shown in app minus what the driver collected; below zero means Aavre owes the platform
+function platInApp(r) { return r.appTotal === undefined || r.appTotal === '' ? '' : Math.round((n(r.appTotal) - n(r.cashCollected) - n(r.onlineCollected)) * 100) / 100; }
 function readForm(form, fields) {
   const r = {};
   fields.forEach(f => { if (!f.k) return; const el = form.elements[f.k]; if (el) r[f.k] = el.value.trim(); });
@@ -780,6 +785,7 @@ function renderInput(app, kind) {
   const fields = F.fields();
   const rec = S.edit ? Object.assign({}, S.edit) : {};
   if ((kind === 'trip' || kind === 'platform') && S.edit) rec.chargingStops = (S.data.charging || []).filter(c => c.tripId === S.edit.id).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  if (kind === 'platform' && S.edit) rec.appTotal = Math.round((n(rec.cashCollected) + n(rec.onlineCollected) + n(rec.appCollected)) * 100) / 100;
   if (!S.edit && S.prefill && S.prefill._kind === kind) { Object.assign(rec, S.prefill); delete rec._kind; }
   S.prefill = null;
   if (!S.edit) fields.forEach(f => { if (f.def && rec[f.k] === undefined) rec[f.k] = f.def(); });
@@ -819,6 +825,7 @@ function renderInput(app, kind) {
       r[f.k] = sel.value;
     });
     if (changed && F.onChange) { F.onChange(changed, r, form); Object.assign(r, readForm(form, fields)); }
+    if (F.calc) F.calc(r, form);
     fields.forEach(f => {
       if (!f.k) return;
       const box = form.querySelector(`[data-k="${f.k}"]`);
@@ -848,6 +855,8 @@ function renderInput(app, kind) {
     });
     fields.forEach(f => { if (f.k && f.show && !f.show(r)) r[f.k] = ''; });
     if (missing) { $('#formMsg').innerHTML = `<div class="msg bad">${h(missing.label)} is required.</div>`; form.elements[missing.k].focus(); return; }
+    const wrong = F.check && F.check(r);
+    if (wrong) { $('#formMsg').innerHTML = `<div class="msg bad">${h(wrong.m)}</div>`; form.elements[wrong.k].focus(); return; }
     if ($('#stopList', form)) {
       r.chargingStops = readStops(form);
       for (let i = 0; i < r.chargingStops.length; i++) {
