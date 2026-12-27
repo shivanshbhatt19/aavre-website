@@ -165,6 +165,13 @@ td.neg{color:var(--bad)} td.pos{color:var(--good)}
 a.btn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
 .bkrow{flex-wrap:wrap}.bkrow .side{text-align:right}
 @media(max-width:719px){.bkrow .side{flex-basis:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;gap:8px}.bkrow .side .btns{margin-top:0!important}}
+.dr{cursor:pointer;text-decoration:underline dotted;text-decoration-color:#9ca3af;text-underline-offset:3px}
+.dr:hover,.dr:focus{color:var(--accent);outline:none}
+.drov{position:fixed;inset:0;background:rgba(17,24,39,.45);z-index:40;display:flex;align-items:center;justify-content:center;padding:16px}
+.drp{background:#fff;border-radius:12px;width:100%;max-width:640px;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 16px 48px rgba(0,0,0,.25)}
+.drh{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:flex-start}
+.drb{overflow:auto;padding:0 16px 8px;-webkit-overflow-scrolling:touch}
+@media(max-width:719px){.drov{align-items:flex-end;padding:0}.drp{border-radius:14px 14px 0 0;max-height:88vh}}
 .blk.tent{background:#f59e0b}.blk.done{background:#16a34a}.blk.clash{outline:2px solid var(--bad);outline-offset:-1px}
 @media(max-width:380px){.grid{grid-template-columns:1fr}}
 </style>
@@ -1261,6 +1268,7 @@ function renderAnalytics(app, sec) {
   $('#afRefresh').onclick = async () => { $('#afRefresh').disabled = true; try { await loadData(true); toast('Data refreshed'); } catch (e) { if (!S.token) return; toast(e.message, 4000); } if (S.data) renderAnalytics(app, sec); };
 
   const c = compute(f);
+  DR = [];
   const box = $('#sec');
   const scope = `<p class="note">${f.period === 'all' ? 'All time' : fmtDate(c.a) + ' to ' + fmtDate(c.b)}${f.car ? ' · ' + h(D.carLabel(f.car)) + ' only (shared General costs excluded)' : ''}${f.driver ? ' · ' + h(D.driverLabel(f.driver)) + ' only' : ''}</p>`;
   const fn = { summary: secSummary, pl: secPL, cars: secCars, drivers: secDrivers, tolls: secTolls, salary: secSalary, cash: secCash, repo: secRepo }[sec] || secSummary;
@@ -1272,19 +1280,88 @@ const table = (head, rows, opt) => `<div class="tw"><table><thead><tr>${head.map
 const tr = (cells, cls) => `<tr class="${cls || ''}">${cells.map(x => `<td>${x}</td>`).join('')}</tr>`;
 const signed = v => `<span style="color:${v < 0 ? 'var(--bad)' : 'var(--good)'}">${v < 0 ? '−' : ''}${inr(Math.abs(v))}</span>`;
 
+/* ---------- drill-down: tap a number to see the entries behind it ---------- */
+let DR = [];
+const KIND = { trips: 'trip', platform: 'platform', expenses: 'expense', settlements: 'settlement' };
+// value shown, panel title, entries, unit for the total ('inr' default, or 'km', 'trips', 'rides', 'entries')
+function dr(text, title, items, unit) {
+  if (!items || !items.length) return text;
+  DR.push({ title, items, unit: unit || 'inr' });
+  return `<span class="dr" role="button" tabindex="0" data-dr="${DR.length - 1}">${text}</span>`;
+}
+const drSum = items => items.reduce((a, x) => a + n(x.amt), 0);
+const drv = (title, items, unit) => dr(unit === 'km' || unit === 'rides' ? num(drSum(items)) : inr(drSum(items)), title, items, unit);
+const IT = {
+  trip: (r, amt, what, show) => ({ table: 'trips', r, amt, show, l1: `${r.from} to ${r.to}${what ? ' · ' + what : ''}` }),
+  plat: (r, amt, what, show) => ({ table: 'platform', r, amt, show, l1: `Uber and Rapido day · ${num(r.rides)} rides${what ? ' · ' + what : ''}` }),
+  exp: (e, amt) => ({ table: 'expenses', r: e, amt: amt === undefined ? n(e.amount) : amt, l1: `${e.category}${e.note ? ' · ' + e.note : ''}` }),
+  set: (s, amt) => ({ table: 'settlements', r: s, amt, l1: `${s.type}${s.platform ? ' · ' + s.platform : ''}${s.notes ? ' · ' + s.notes : ''}` })
+};
+const PLAT_COST = ['toll', 'parking', 'driverExpense', 'fastCharging'];
+const platCost = r => PLAT_COST.reduce((a, k) => a + n(r[k]), 0);
+const platCostWhat = r => [['toll', 'toll'], ['parking', 'parking'], ['driverExpense', 'driver expense'], ['fastCharging', 'charging']].filter(x => n(r[x[0]])).map(x => x[1] + ' ' + inr(r[x[0]])).join(', ');
+const costItems = (trips, plat, exps) => trips.filter(r => n(r.tripCosts)).map(r => IT.trip(r, n(r.tripCosts), 'trip costs'))
+  .concat(plat.filter(r => platCost(r)).map(r => IT.plat(r, platCost(r), platCostWhat(r))))
+  .concat(exps.map(e => IT.exp(e)));
+
+function openDrill(i) {
+  const d = DR[i]; if (!d) return;
+  const items = d.items.slice().sort((a, b) => String(b.r.date).localeCompare(String(a.r.date)) || String(b.r.createdAt || '').localeCompare(String(a.r.createdAt || '')));
+  const total = drSum(items);
+  const totalTxt = d.unit === 'inr' ? inr(total) : d.unit === 'km' ? num(total) + ' km' : d.unit === 'rides' ? num(total) + ' rides' : num(items.length) + ' ' + d.unit;
+  const fmtAmt = x => x.show !== undefined ? x.show : d.unit === 'km' ? num(x.amt) + ' km' : d.unit === 'rides' ? num(x.amt) + ' rides' : (x.amt < 0 ? '−' + inr(-x.amt) : inr(x.amt));
+  const ov = document.createElement('div');
+  ov.className = 'drov';
+  ov.innerHTML = `<div class="drp" role="dialog" aria-modal="true"><div class="drh"><div style="flex:1;min-width:0"><div style="font-weight:600">${h(d.title)}</div>
+      <div class="small muted">${items.length} entr${items.length === 1 ? 'y' : 'ies'} · total <b style="color:var(--ink)">${totalTxt}</b></div></div>
+      <button class="btn sm ghost" type="button" data-drclose>Close</button></div>
+    <div class="drb"><div class="rows">${items.map((x, j) => `<div class="row"><div class="main"><div class="l1">${h(x.l1)}</div>
+      <div class="l2">${fmtDate(x.r.date)}${x.r.car ? ' · ' + h(x.r.car === 'General' ? 'General' : D.carLabel(x.r.car)) : ''}${x.r.driver ? ' · ' + h(D.driverLabel(x.r.driver)) : ''}</div></div>
+      <div style="text-align:right"><div class="amt">${fmtAmt(x)}</div><div class="btns" style="margin-top:6px"><button class="btn sm ghost" type="button" data-dredit="${j}">Edit</button></div></div></div>`).join('')}</div></div></div>`;
+  document.body.appendChild(ov);
+  document.body.style.overflow = 'hidden';
+  const close = () => { ov.remove(); document.body.style.overflow = ''; document.removeEventListener('keydown', esc); window.removeEventListener('hashchange', close); };
+  const esc = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', esc);
+  window.addEventListener('hashchange', close); // phone back button also closes the panel
+  ov.addEventListener('click', e => {
+    if (e.target === ov || e.target.closest('[data-drclose]')) return close();
+    const ed = e.target.closest('[data-dredit]');
+    if (ed) {
+      const x = items[Number(ed.dataset.dredit)];
+      const rec = S.data[x.table].find(r => String(r.id) === String(x.r.id));
+      if (!rec) { toast('This entry no longer exists.'); return; }
+      close();
+      S.edit = Object.assign({ _kind: KIND[x.table] }, rec); S.odoConfirm = !!rec.odoNote;
+      location.hash = '#/input/' + KIND[x.table];
+      window.scrollTo(0, 0);
+    }
+  });
+  ov.querySelector('[data-drclose]').focus();
+}
+document.addEventListener('click', e => { const t = e.target.closest('.dr'); if (t) openDrill(Number(t.dataset.dr)); });
+document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('dr')) { e.preventDefault(); openDrill(Number(e.target.dataset.dr)); } });
+
 function secSummary(c) {
   const margin = c.income ? Math.round(c.profit / c.income * 100) : 0;
   const dueTotal = c.dues.reduce((a, x) => a + x.due, 0);
-  const inApp = S.data.platform.filter(r => c.byCar(r)).reduce((a, r) => a + n(r.appCollected), 0);
-  const payoutsDue = inApp - S.data.settlements.filter(s => s.type === 'Platform payout received').reduce((a, s) => a + n(s.amount), 0);
+  const pItems = S.data.platform.filter(r => c.byCar(r) && n(r.appCollected)).map(r => IT.plat(r, n(r.appCollected), 'paid in app'))
+    .concat(S.data.settlements.filter(s => s.type === 'Platform payout received').map(s => IT.set(s, -n(s.amount))));
+  const payoutsDue = drSum(pItems);
+  const fareItems = c.trips.map(r => IT.trip(r, n(r.fare), 'fare'));
+  const earnItems = c.plat.map(r => IT.plat(r, n(r.earnings), 'earnings'));
+  const tcItems = costItems(c.trips, c.plat, []);
+  const exItems = c.exps.map(e => IT.exp(e));
+  const kmItems = c.trips.filter(r => n(r.km)).map(r => IT.trip(r, n(r.km))).concat(c.plat.filter(r => n(r.km)).map(r => IT.plat(r, n(r.km))));
+  const dueItems = c.dues.map(x => IT.trip(x.t, x.due, 'due'));
   return `<div class="tiles">
-    ${tile('Operating profit', signed(c.profit), '', true)}${tile('Income', inr(c.income))}${tile('Expenses', inr(c.expenses))}${tile('Margin', c.income ? margin + '%' : '0%', margin < 0 ? 'bad' : 'good')}
-    ${tile('Direct trips', num(c.trips.length))}${tile('KM driven', num(c.km))}${tile('Platform payouts due', inr(payoutsDue))}${tile('Customer dues', inr(dueTotal), dueTotal > 0 ? 'bad' : '')}
+    ${tile('Operating profit', signed(c.profit), '', true)}${tile('Income', dr(inr(c.income), 'Income', fareItems.concat(earnItems)))}${tile('Expenses', dr(inr(c.expenses), 'Expenses', tcItems.concat(exItems)))}${tile('Margin', c.income ? margin + '%' : '0%', margin < 0 ? 'bad' : 'good')}
+    ${tile('Direct trips', dr(num(c.trips.length), 'Direct trips', c.trips.map(r => IT.trip(r, 1, '', inr(r.fare))), 'trips'))}${tile('KM driven', dr(num(c.km), 'KM driven', kmItems, 'km'))}${tile('Platform payouts due', dr(inr(payoutsDue), 'Platform payouts due (all time)', pItems))}${tile('Customer dues', dr(inr(dueTotal), 'Customer dues', dueItems), dueTotal > 0 ? 'bad' : '')}
   </div>
   <h2>Where the money came from and went</h2>
   ${table(['', 'Amount'], [
-    tr(['Direct trip fares', inr(c.fares)]), tr(['Uber and Rapido earnings', inr(c.earnings)]), tr(['Total income', inr(c.income)], 'tot'),
-    tr(['Trip costs (toll, charging, driver pay and more)', inr(c.tripCosts)]), tr(['Other expenses', inr(c.expTotal)]), tr(['Total expenses', inr(c.expenses)], 'tot'),
+    tr(['Direct trip fares', dr(inr(c.fares), 'Direct trip fares', fareItems)]), tr(['Uber and Rapido earnings', dr(inr(c.earnings), 'Uber and Rapido earnings', earnItems)]), tr(['Total income', dr(inr(c.income), 'Total income', fareItems.concat(earnItems))], 'tot'),
+    tr(['Trip costs (toll, charging, driver pay and more)', dr(inr(c.tripCosts), 'Trip costs', tcItems)]), tr(['Other expenses', dr(inr(c.expTotal), 'Other expenses', exItems)]), tr(['Total expenses', dr(inr(c.expenses), 'Total expenses', tcItems.concat(exItems))], 'tot'),
     tr(['Operating profit', signed(c.profit)], 'tot')])}
   <p class="note">Operating P&amp;L: excludes car purchase, EMI, depreciation, GST, partner commission and settlements. Customer dues and cash with drivers are as of today.</p>`;
 }
@@ -1301,23 +1378,25 @@ function secPL(c) {
   const by = (list, m) => list.filter(r => r.date.slice(0, 7) === m);
   const cats = Array.from(new Set(c.exps.map(e => e.category))).sort();
   const lines = [];
-  const row = (label, fnc, cls) => lines.push(tr([label].concat(months.map(m => fnc(m))).concat([fnc(null)]), cls));
   const pick = (list, m) => m ? by(list, m) : list;
-  const inc = m => c.sum(pick(c.trips, m), 'fare') + c.sum(pick(c.plat, m), 'earnings');
-  const tcost = m => c.sum(pick(c.trips, m), 'tripCosts') + c.sum(pick(c.plat, m), 'toll') + c.sum(pick(c.plat, m), 'parking') + c.sum(pick(c.plat, m), 'driverExpense') + c.sum(pick(c.plat, m), 'fastCharging');
-  const ecost = m => c.sum(pick(c.exps, m), 'amount');
-  row('Direct trip fares', m => inr(c.sum(pick(c.trips, m), 'fare')));
-  row('Uber and Rapido earnings', m => inr(c.sum(pick(c.plat, m), 'earnings')));
-  row('Total income', m => inr(inc(m)), 'tot');
+  const when = m => m ? fmtMonth(m) : 'all months shown';
+  const row = (label, itemsFn, cls) => lines.push(tr([label].concat(months.concat([null]).map(m => drv(label + ' · ' + when(m), itemsFn(m)))), cls));
+  const incItems = m => pick(c.trips, m).map(r => IT.trip(r, n(r.fare), 'fare')).concat(pick(c.plat, m).map(r => IT.plat(r, n(r.earnings), 'earnings')));
+  const expItems = m => costItems(pick(c.trips, m), pick(c.plat, m), pick(c.exps, m));
+  const inc = m => drSum(incItems(m)), exp = m => drSum(expItems(m));
+  row('Direct trip fares', m => pick(c.trips, m).map(r => IT.trip(r, n(r.fare), 'fare')));
+  row('Uber and Rapido earnings', m => pick(c.plat, m).map(r => IT.plat(r, n(r.earnings), 'earnings')));
+  row('Total income', incItems, 'tot');
   const tlabels = { toll: 'Toll', parking: 'Parking', stateTax: 'State or permit tax', fastCharging: 'Public charging', driverFood: 'Driver food or allowance', otherExp: 'Other trip expense', driverPay: 'Driver pay on trips', commission: 'Commission' };
-  c.tripCostKeys.forEach(k => row('Trip: ' + tlabels[k], m => inr(c.sum(pick(c.trips, m), k) + (k === 'toll' || k === 'parking' || k === 'fastCharging' ? c.sum(pick(c.plat, m), k) : 0)), 'sub'));
-  row('Uber and Rapido: driver expenses', m => inr(c.sum(pick(c.plat, m), 'driverExpense')), 'sub');
-  cats.forEach(cat => row(cat, m => inr(c.sum(pick(c.exps, m).filter(e => e.category === cat), 'amount')), 'sub'));
-  row('Total expenses', m => inr(tcost(m) + ecost(m)), 'tot');
-  row('Operating profit', m => signed(inc(m) - tcost(m) - ecost(m)), 'tot');
-  row('Margin', m => inc(m) ? Math.round((inc(m) - tcost(m) - ecost(m)) / inc(m) * 100) + '%' : '0%');
+  c.tripCostKeys.forEach(k => row('Trip: ' + tlabels[k], m => pick(c.trips, m).filter(r => n(r[k])).map(r => IT.trip(r, n(r[k]), tlabels[k].toLowerCase()))
+    .concat(k === 'toll' || k === 'parking' || k === 'fastCharging' ? pick(c.plat, m).filter(r => n(r[k])).map(r => IT.plat(r, n(r[k]), tlabels[k].toLowerCase())) : []), 'sub'));
+  row('Uber and Rapido: driver expenses', m => pick(c.plat, m).filter(r => n(r.driverExpense)).map(r => IT.plat(r, n(r.driverExpense), 'driver expense' + (r.driverExpenseNote ? ': ' + r.driverExpenseNote : ''))), 'sub');
+  cats.forEach(cat => row(h(cat), m => pick(c.exps, m).filter(e => e.category === cat).map(e => IT.exp(e)), 'sub'));
+  row('Total expenses', expItems, 'tot');
+  lines.push(tr(['Operating profit'].concat(months.concat([null]).map(m => signed(inc(m) - exp(m)))), 'tot'));
+  lines.push(tr(['Margin'].concat(months.concat([null]).map(m => inc(m) ? Math.round((inc(m) - exp(m)) / inc(m) * 100) + '%' : '0%'))));
 
-  const data = months.map(m => ({ m, inc: inc(m), exp: tcost(m) + ecost(m) }));
+  const data = months.map(m => ({ m, inc: inc(m), exp: exp(m) }));
   return `<div class="card">${plChart(data)}<div class="legend"><span><i style="background:var(--series1)"></i>Income</span><span><i style="background:var(--series2)"></i>Expenses</span><span><i style="background:var(--good);border-radius:50%"></i>Profit</span></div></div>
     ${table(['Line'].concat(months.map(fmtMonth)).concat(['Total']), lines)}`;
 }
@@ -1346,23 +1425,44 @@ function plChart(data) {
 
 function secCars(c, f) {
   const cars = D.cars(true).filter(x => !f.car || x.id === f.car);
-  let T = { trips: 0, km: 0, gap: 0, direct: 0, plat: 0, cost: 0 };
+  const A = { trips: [], km: [], direct: [], plat: [], cost: [] };
+  let gapT = 0;
+  const perKm = (inc, km) => km ? '₹' + (Math.round(inc / km * 10) / 10).toLocaleString('en-IN') : '';
   const rows = cars.map(car => {
     const t = c.trips.filter(r => r.car === car.id), p = c.plat.filter(r => r.car === car.id), e = c.exps.filter(r => r.car === car.id);
-    const km = c.sum(t, 'km') + c.sum(p, 'km'), gap = unrecordedKm(car.id, r => c.inR(r));
-    const direct = c.sum(t, 'fare'), plat = c.sum(p, 'earnings');
-    const cost = c.sum(t, 'tripCosts') + c.sum(p, 'toll') + c.sum(p, 'parking') + c.sum(p, 'driverExpense') + c.sum(p, 'fastCharging') + c.sum(e, 'amount');
-    T.trips += t.length; T.km += km; T.gap += gap; T.direct += direct; T.plat += plat; T.cost += cost;
-    return tr([h(car.nickname || car.id) + `<div class="small muted">${h(car.id)}</div>`, num(t.length), num(km), gap ? `<span style="color:var(--warn)">${num(gap)}</span>` : '0', inr(direct), inr(plat), inr(cost), signed(direct + plat - cost), km ? '₹' + (Math.round((direct + plat) / km * 10) / 10).toLocaleString('en-IN') : '']);
+    const gap = unrecordedKm(car.id, r => c.inR(r));
+    const it = {
+      trips: t.map(r => IT.trip(r, 1, '', inr(r.fare))),
+      km: t.filter(r => n(r.km)).map(r => IT.trip(r, n(r.km))).concat(p.filter(r => n(r.km)).map(r => IT.plat(r, n(r.km)))),
+      direct: t.map(r => IT.trip(r, n(r.fare), 'fare')),
+      plat: p.map(r => IT.plat(r, n(r.earnings), 'earnings')),
+      cost: costItems(t, p, e)
+    };
+    Object.keys(A).forEach(k => { A[k] = A[k].concat(it[k]); });
+    gapT += gap;
+    const km = drSum(it.km), direct = drSum(it.direct), plat = drSum(it.plat), cost = drSum(it.cost);
+    const name = car.nickname || car.id;
+    return tr([h(name) + `<div class="small muted">${h(car.id)}</div>`, dr(num(t.length), name + ' · trips', it.trips, 'trips'), dr(num(km), name + ' · KM', it.km, 'km'),
+      gap ? `<span style="color:var(--warn)">${num(gap)}</span>` : '0', dr(inr(direct), name + ' · direct income', it.direct), dr(inr(plat), name + ' · Uber and Rapido', it.plat),
+      dr(inr(cost), name + ' · costs', it.cost), signed(direct + plat - cost), perKm(direct + plat, km)]);
   });
   if (!f.car) {
-    const g = c.exps.filter(r => r.car === 'General'), gc = c.sum(g, 'amount');
-    rows.push(tr(['General (shared)', '', '', '', '', '', inr(gc), signed(-gc), '']));
-    T.cost += gc;
+    const g = c.exps.filter(r => r.car === 'General').map(e => IT.exp(e)), gc = drSum(g);
+    rows.push(tr(['General (shared)', '', '', '', '', '', dr(inr(gc), 'General (shared) costs', g), signed(-gc), '']));
+    A.cost = A.cost.concat(g);
   }
-  rows.push(tr(['Total', num(T.trips), num(T.km), num(T.gap), inr(T.direct), inr(T.plat), inr(T.cost), signed(T.direct + T.plat - T.cost), T.km ? '₹' + (Math.round((T.direct + T.plat) / T.km * 10) / 10).toLocaleString('en-IN') : ''], 'tot'));
+  const km = drSum(A.km), direct = drSum(A.direct), plat = drSum(A.plat), cost = drSum(A.cost);
+  rows.push(tr(['Total', dr(num(A.trips.length), 'All cars · trips', A.trips, 'trips'), dr(num(km), 'All cars · KM', A.km, 'km'), num(gapT), dr(inr(direct), 'All cars · direct income', A.direct),
+    dr(inr(plat), 'All cars · Uber and Rapido', A.plat), dr(inr(cost), 'All costs', A.cost), signed(direct + plat - cost), perKm(direct + plat, km)], 'tot'));
   return table(['Car', 'Trips', 'KM', 'Unrecorded km', 'Direct income', 'Uber and Rapido', 'Costs', 'Profit', 'Income per km'], rows) +
     '<p class="note">Unrecorded km is the gap between one entry\'s end reading and the next entry\'s start reading for the same car, usually personal use. Shared General costs (charging, common expenses) are shown on their own line, not split across cars.</p>';
+}
+
+/* everything a driver was paid, as entries: trip pay and food, driver expenses, commission paid on the trip (on call drivers) */
+function payItems(d, trips, exps, commTrips) {
+  return trips.filter(r => n(r.driverPay) + n(r.driverFood)).map(r => IT.trip(r, n(r.driverPay) + n(r.driverFood), [n(r.driverPay) ? 'driver pay ' + inr(r.driverPay) : '', n(r.driverFood) ? 'food ' + inr(r.driverFood) : ''].filter(Boolean).join(', ')))
+    .concat(exps.map(e => IT.exp(e)))
+    .concat(d.type === 'Permanent' ? [] : commTrips.map(r => IT.trip(r, n(r.commission), 'commission paid on trip')));
 }
 
 function secDrivers(c, f) {
@@ -1370,57 +1470,81 @@ function secDrivers(c, f) {
   const rows = list.map(d => {
     const t = c.trips.filter(r => String(r.driver) === String(d.id)), p = c.plat.filter(r => String(r.driver) === String(d.id));
     const e = c.exps.filter(r => String(r.driver) === String(d.id) && r.group === 'Driver');
-    const comm = c.sum(c.trips.filter(r => String(r.commissionDriver) === String(d.id)), 'commission');
-    const withSalary = d.type === 'Permanent' ? comm : 0; // permanent: commission goes with salary, not paid on the trip
-    const pay = c.sum(t, 'driverPay') + c.sum(t, 'driverFood') + c.sum(e, 'amount') + (comm - withSalary);
-    return { d, trips: t.length, rides: c.sum(p, 'rides'), km: c.sum(t, 'km') + c.sum(p, 'km'), income: c.sum(t, 'fare') + c.sum(p, 'earnings'), pay, withSalary };
+    const ct = c.trips.filter(r => String(r.commissionDriver) === String(d.id) && n(r.commission));
+    const it = {
+      trips: t.map(r => IT.trip(r, 1, '', inr(r.fare))),
+      rides: p.map(r => IT.plat(r, n(r.rides))),
+      km: t.filter(r => n(r.km)).map(r => IT.trip(r, n(r.km))).concat(p.filter(r => n(r.km)).map(r => IT.plat(r, n(r.km)))),
+      income: t.map(r => IT.trip(r, n(r.fare), 'fare')).concat(p.map(r => IT.plat(r, n(r.earnings), 'earnings'))),
+      pay: payItems(d, t, e, ct),
+      withSalary: d.type === 'Permanent' ? ct.map(r => IT.trip(r, n(r.commission), 'commission to add to salary')) : []
+    };
+    return { d, it, trips: t.length, rides: drSum(it.rides), km: drSum(it.km), income: drSum(it.income), pay: drSum(it.pay), withSalary: drSum(it.withSalary) };
   }).filter(x => x.trips || x.rides || x.pay || x.withSalary || f.driver)
     .sort((a, b) => b.income - a.income);
   return table(['Driver', 'Trips', 'Uber or Rapido rides', 'KM', 'Income generated', 'Pay received', 'Commission to add to salary'],
-    rows.map(x => tr([h(x.d.name) + `<div class="small muted">${h(x.d.type)} · ${h(x.d.id)}</div>`, num(x.trips), num(x.rides), num(x.km), inr(x.income), inr(x.pay), x.withSalary ? `<b>${inr(x.withSalary)}</b>` : '']))) +
-    '<p class="note">Pay received counts driver pay and food on trips, commission paid at the end of trips (on call drivers), plus salary, on call pay, allowance and advances from Expenses. Commission earned by permanent drivers is not paid on the trip; it is shown separately and added to their salary.</p>';
+    rows.map(x => { const nm = x.d.name; return tr([h(nm) + `<div class="small muted">${h(x.d.type)} · ${h(x.d.id)}</div>`, dr(num(x.trips), nm + ' · trips', x.it.trips, 'trips'), dr(num(x.rides), nm + ' · Uber and Rapido rides', x.it.rides, 'rides'),
+      dr(num(x.km), nm + ' · KM', x.it.km, 'km'), dr(inr(x.income), nm + ' · income generated', x.it.income), dr(inr(x.pay), nm + ' · pay received', x.it.pay), x.withSalary ? `<b>${dr(inr(x.withSalary), nm + ' · commission to add to salary', x.it.withSalary)}</b>` : '']); })) +
+    '<p class="note">Pay received counts driver pay and food on trips, commission paid at the end of trips (on call drivers), plus salary, on call pay, allowance, incentives and advances from Expenses. Commission earned by permanent drivers is not paid on the trip; it is shown separately and added to their salary.</p>';
 }
 
 function secTolls(c) {
   const all = [];
-  c.trips.forEach(r => { if (n(r.toll)) all.push({ car: r.car, date: r.date, amt: n(r.toll), route: r.from + ' to ' + r.to }); });
-  c.plat.forEach(r => { if (n(r.toll)) all.push({ car: r.car, date: r.date, amt: n(r.toll), route: 'Uber and Rapido (city)' }); });
-  c.exps.filter(e => e.category === 'Toll').forEach(r => all.push({ car: r.car, date: r.date, amt: n(r.amount), route: 'Logged as expense' }));
-  const total = all.reduce((a, x) => a + x.amt, 0);
-  const group = key => { const m = {}; all.forEach(x => { const k = key(x); m[k] = (m[k] || 0) + x.amt; }); return Object.keys(m).map(k => [k, m[k]]); };
-  const byCar = group(x => x.car).sort((a, b) => b[1] - a[1]);
+  c.trips.forEach(r => { if (n(r.toll)) all.push({ car: r.car, date: r.date, route: r.from + ' to ' + r.to, it: IT.trip(r, n(r.toll), 'toll') }); });
+  c.plat.forEach(r => { if (n(r.toll)) all.push({ car: r.car, date: r.date, route: 'Uber and Rapido (city)', it: IT.plat(r, n(r.toll), 'toll') }); });
+  c.exps.filter(e => e.category === 'Toll').forEach(r => all.push({ car: r.car, date: r.date, route: 'Logged as expense', it: IT.exp(r) }));
+  const group = key => { const m = {}; all.forEach(x => { const k = key(x); (m[k] = m[k] || []).push(x.it); }); return Object.keys(m).map(k => [k, m[k]]); };
+  const byCar = group(x => x.car).sort((a, b) => drSum(b[1]) - drSum(a[1]));
   const byMonth = group(x => x.date.slice(0, 7)).sort((a, b) => a[0].localeCompare(b[0]));
-  const byRoute = group(x => x.route).sort((a, b) => b[1] - a[1]);
-  return `<div class="tiles">${tile('Total tolls', inr(total), '', true)}${tile('Toll entries', num(all.length))}</div>
-    <h2>By car</h2>${table(['Car', 'Tolls'], byCar.map(x => tr([h(x[0] === 'General' ? 'General' : D.carLabel(x[0])), inr(x[1])])))}
-    <h2>By month</h2>${table(['Month', 'Tolls'], byMonth.map(x => tr([fmtMonth(x[0]), inr(x[1])])))}
-    <h2>By route</h2>${table(['Route', 'Tolls'], byRoute.map(x => tr([h(x[0]), inr(x[1])])))}`;
+  const byRoute = group(x => x.route).sort((a, b) => drSum(b[1]) - drSum(a[1]));
+  const items = all.map(x => x.it);
+  return `<div class="tiles">${tile('Total tolls', drv('All tolls', items), '', true)}${tile('Toll entries', dr(num(all.length), 'All tolls', items, 'entries'))}</div>
+    <h2>By car</h2>${table(['Car', 'Tolls'], byCar.map(x => { const l = x[0] === 'General' ? 'General' : D.carLabel(x[0]); return tr([h(l), drv('Tolls · ' + l, x[1])]); }))}
+    <h2>By month</h2>${table(['Month', 'Tolls'], byMonth.map(x => tr([fmtMonth(x[0]), drv('Tolls · ' + fmtMonth(x[0]), x[1])])))}
+    <h2>By route</h2>${table(['Route', 'Tolls'], byRoute.map(x => tr([h(x[0]), drv('Tolls · ' + x[0], x[1])])))}`;
 }
 
 function secSalary(c, f) {
+  const FIXED_A = ['Salary', 'Commission to add to salary', 'On call pay', 'Per trip pay', 'Commission paid on trip', 'Allowance or food'];
+  // every other Driver expense category (Incentive and any added later) gets its own column, Advance stays last
+  const extra = Array.from(new Set(c.exps.filter(e => e.group === 'Driver').map(e => e.category)))
+    .filter(k => FIXED_A.indexOf(k) < 0 && k !== 'Advance').sort();
+  const keys = FIXED_A.concat(extra).concat(['Advance']);
   const lines = {};
-  const add = (drv, m, k, v) => { if (!v) return; const key = drv + '|' + m; lines[key] = lines[key] || { drv, m, Salary: 0, 'On call pay': 0, 'Per trip pay': 0, 'Commission paid on trip': 0, 'Commission to add to salary': 0, 'Allowance or food': 0, Advance: 0 }; lines[key][k] += v; };
-  c.trips.forEach(r => { add(r.driver, r.date.slice(0, 7), 'Per trip pay', n(r.driverPay)); add(r.driver, r.date.slice(0, 7), 'Allowance or food', n(r.driverFood)); if (r.commissionTo === 'Our driver') { const cd = D.driver(r.commissionDriver); add(r.commissionDriver, r.date.slice(0, 7), cd && cd.type === 'Permanent' ? 'Commission to add to salary' : 'Commission paid on trip', n(r.commission)); } });
-  c.exps.filter(e => e.group === 'Driver').forEach(e => {
-    const k = ['Salary', 'On call pay', 'Advance'].includes(e.category) ? e.category : 'Allowance or food';
-    add(e.driver, e.date.slice(0, 7), k, n(e.amount));
+  const add = (drvId, m, k, item) => { if (!item.amt) return; const key = drvId + '|' + m; lines[key] = lines[key] || { drv: drvId, m, cells: {} }; (lines[key].cells[k] = lines[key].cells[k] || []).push(item); };
+  c.trips.forEach(r => {
+    const m = r.date.slice(0, 7);
+    add(r.driver, m, 'Per trip pay', IT.trip(r, n(r.driverPay), 'per trip pay'));
+    add(r.driver, m, 'Allowance or food', IT.trip(r, n(r.driverFood), 'driver food or allowance'));
+    if (r.commissionTo === 'Our driver') { const cd = D.driver(r.commissionDriver); add(r.commissionDriver, m, cd && cd.type === 'Permanent' ? 'Commission to add to salary' : 'Commission paid on trip', IT.trip(r, n(r.commission), 'commission')); }
   });
-  const keys = ['Salary', 'Commission to add to salary', 'On call pay', 'Per trip pay', 'Commission paid on trip', 'Allowance or food', 'Advance'];
+  c.exps.filter(e => e.group === 'Driver').forEach(e => add(e.driver, e.date.slice(0, 7), e.category, IT.exp(e)));
   const list = Object.values(lines).sort((a, b) => b.m.localeCompare(a.m) || D.driverLabel(a.drv).localeCompare(D.driverLabel(b.drv)));
-  const tot = keys.map(k => list.reduce((a, x) => a + x[k], 0));
-  const rows = list.map(x => tr([h(D.driverLabel(x.drv)) + `<div class="small muted">${fmtMonth(x.m)}</div>`].concat(keys.map(k => inr(x[k]))).concat([`<b>${inr(keys.reduce((a, k) => a + x[k], 0))}</b>`])));
-  if (list.length) rows.push(tr(['Total'].concat(tot.map(inr)).concat([inr(tot.reduce((a, b) => a + b, 0))]), 'tot'));
-  return table(['Driver and month'].concat(keys).concat(['Total']), rows) + '<p class="note">Advances are counted as an expense on the day they are paid. Commission to permanent drivers is paid with their salary, so record only the salary amount in Expenses; to on call drivers it is paid at the end of the trip.</p>';
+  const colAll = {}; keys.forEach(k => colAll[k] = []);
+  const rows = list.map(x => {
+    const who = D.driverLabel(x.drv) + ' · ' + fmtMonth(x.m);
+    const all = [];
+    const cells = keys.map(k => { const it = x.cells[k] || []; colAll[k] = colAll[k].concat(it); all.push.apply(all, it); return drv(who + ' · ' + k, it); });
+    return tr([h(D.driverLabel(x.drv)) + `<div class="small muted">${fmtMonth(x.m)}</div>`].concat(cells).concat([`<b>${drv(who + ' · total', all)}</b>`]));
+  });
+  if (list.length) {
+    const grand = [].concat.apply([], keys.map(k => colAll[k]));
+    rows.push(tr(['Total'].concat(keys.map(k => drv('All drivers · ' + k, colAll[k]))).concat([drv('All drivers · total', grand)]), 'tot'));
+  }
+  return table(['Driver and month'].concat(keys.map(h)).concat(['Total']), rows) + '<p class="note">Each Driver expense category (for example Incentive) has its own column. Advances are counted as an expense on the day they are paid. Commission to permanent drivers is paid with their salary, so record only the salary amount in Expenses; to on call drivers it is paid at the end of the trip.</p>';
 }
 
 function secCash(c) {
   const dueRows = c.dues.sort((a, b) => b.t.date.localeCompare(a.t.date))
-    .map(x => tr([`${fmtDate(x.t.date)}<div class="small muted">${h(x.t.from)} to ${h(x.t.to)} · ${h(x.t.customerName || '')}</div>`, h(D.driverLabel(x.t.driver)), `<b>${inr(x.due)}</b>`]));
-  const inApp = S.data.platform.filter(r => c.byCar(r)).reduce((a, r) => a + n(r.appCollected), 0);
-  const paid = S.data.settlements.filter(s => s.type === 'Platform payout received').reduce((a, s) => a + n(s.amount), 0);
+    .map(x => tr([`${fmtDate(x.t.date)}<div class="small muted">${h(x.t.from)} to ${h(x.t.to)} · ${h(x.t.customerName || '')}</div>`, h(D.driverLabel(x.t.driver)),
+      `<b>${dr(inr(x.due), 'Due · ' + x.t.from + ' to ' + x.t.to, [IT.trip(x.t, x.due, 'due')])}</b>`]));
+  const appItems = S.data.platform.filter(r => c.byCar(r) && n(r.appCollected)).map(r => IT.plat(r, n(r.appCollected), 'paid in app'));
+  const paidItems = S.data.settlements.filter(s => s.type === 'Platform payout received').map(s => IT.set(s, n(s.amount)));
+  const inApp = drSum(appItems), paid = drSum(paidItems);
   return `<p class="note" style="margin-top:0">Cash and UPI collected by drivers is treated as handed over to Aavre at the end of each trip or day.</p>
     <h2>Customer dues</h2>${table(['Trip', 'Driver', 'Due'], dueRows)}
-    <h2>Uber and Rapido payouts to Aavre</h2>${table(['', 'Amount'], [tr(['Paid in app (owed by platforms)', inr(inApp)]), tr(['Payouts received', inr(paid)]), tr(['Still to come', `<b>${inr(inApp - paid)}</b>`], 'tot')])}
+    <h2>Uber and Rapido payouts to Aavre</h2>${table(['', 'Amount'], [tr(['Paid in app (owed by platforms)', dr(inr(inApp), 'Paid in app (owed by platforms)', appItems)]), tr(['Payouts received', dr(inr(paid), 'Payouts received', paidItems)]),
+      tr(['Still to come', `<b>${dr(inr(inApp - paid), 'Payouts still to come', appItems.concat(paidItems.map(x => Object.assign({}, x, { amt: -x.amt }))))}</b>`], 'tot')])}
     <p class="note">These figures are all time, as of today, so they ignore the period filter. Record payouts as a Settlement: Platform payout received.</p>`;
 }
 
@@ -1428,8 +1552,11 @@ function secRepo(c, f) {
   const list = D.drivers(true).filter(d => !f.driver || String(d.id) === f.driver).sort((a, b) => a.name.localeCompare(b.name));
   const rows = list.map(d => {
     const t = S.data.trips.filter(r => String(r.driver) === String(d.id));
-    const pay = c.sum(t, 'driverPay') + c.sum(t, 'driverFood') + S.data.expenses.filter(e => String(e.driver) === String(d.id) && e.group === 'Driver').reduce((a, e) => a + n(e.amount), 0) + (d.type === 'Permanent' ? 0 : c.sum(S.data.trips.filter(r => String(r.commissionDriver) === String(d.id)), 'commission'));
-    return tr([h(d.name) + (d.status === 'Inactive' ? '<span class="tag">inactive</span>' : ''), h(d.id), h(d.type), d.defaultPay !== '' ? inr(d.defaultPay) + ' ' + h(String(d.payBasis || '').toLowerCase()) : '', h(d.upi || ''), num(t.length), inr(pay)]);
+    const e = S.data.expenses.filter(x => String(x.driver) === String(d.id) && x.group === 'Driver');
+    const ct = S.data.trips.filter(r => String(r.commissionDriver) === String(d.id) && n(r.commission));
+    const pay = payItems(d, t, e, ct);
+    return tr([h(d.name) + (d.status === 'Inactive' ? '<span class="tag">inactive</span>' : ''), h(d.id), h(d.type), d.defaultPay !== '' ? inr(d.defaultPay) + ' ' + h(String(d.payBasis || '').toLowerCase()) : '', h(d.upi || ''),
+      dr(num(t.length), d.name + ' · lifetime trips', t.map(r => IT.trip(r, 1, '', inr(r.fare))), 'trips'), drv(d.name + ' · lifetime pay', pay)]);
   });
   return `<input id="repoSearch" placeholder="Search name or mobile" style="width:100%;min-height:44px;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;margin-bottom:12px;font-size:16px" oninput="filterRepo(this.value)">
     <div id="repoTable">${table(['Name', 'Mobile', 'Type', 'Default pay', 'UPI ID', 'Lifetime trips', 'Lifetime pay'], rows)}</div>
