@@ -268,7 +268,7 @@ async function api(action, body) {
 
 function saveUser() { store.set('aavreOps.user', JSON.stringify(S.user)); }
 function endSession(message) {
-  S.token = null; S.user = null; S.data = null;
+  S.token = null; S.user = null; S.data = null; S.ivKit = null;
   store.del('aavreOps.token'); store.del('aavreOps.user');
   S.loginMsg = message || '';
   location.hash = '#/login';
@@ -373,7 +373,7 @@ document.addEventListener('DOMContentLoaded', () => { render(); });
 function shell(active, inner) {
   const u = S.user;
   const nLogs = S.data ? (S.data.driverlogs || []).filter(l => l.status === 'Open' || l.status === 'Pending').length : 0;
-  const tabs = [['#/home', 'Home', 'home'], ['#/calendar', 'Calendar', 'calendar'], ['#/input/trip', 'Input data', 'input'], ['#/logs', 'Driver logs' + (nLogs ? ' (' + nLogs + ')' : ''), 'logs'], ['#/analytics/summary', 'Analytics', 'analytics'], ['#/settings', 'Settings', 'settings']];
+  const tabs = [['#/home', 'Home', 'home'], ['#/calendar', 'Calendar', 'calendar'], ['#/invoices', 'Invoices', 'invoices'], ['#/input/trip', 'Input data', 'input'], ['#/logs', 'Driver logs' + (nLogs ? ' (' + nLogs + ')' : ''), 'logs'], ['#/analytics/summary', 'Analytics', 'analytics'], ['#/settings', 'Settings', 'settings']];
   const q = Q.all().length;
   return `<header class="top"><a class="brand" href="#/home">Aavre <b>Ops</b></a><span class="sp"></span>
     <span class="who">${h(u ? u.name : '')}</span><button id="logoutBtn" type="button">Log out</button></header>
@@ -406,6 +406,7 @@ async function render() {
   else if (parts[0] === 'calendar') renderCalendar(app, parts[1]);
   else if (parts[0] === 'booking') renderBooking(app, parts[1], parts[2]);
   else if (parts[0] === 'record') renderRecord(app, parts[1]);
+  else if (parts[0] === 'invoices') renderInvoices(app, parts[1], parts[2]);
   else if (parts[0] === 'input') renderInput(app, parts[1] || 'trip');
   else if (parts[0] === 'analytics') renderAnalytics(app, parts[1] || 'summary');
   else if (parts[0] === 'logs') renderLogs(app, parts[1] || 'action');
@@ -1111,7 +1112,7 @@ function bkRows(d, list) {
       <div class="l2">${h(b.customerName)}${b.customerMobile ? ' · <a href="tel:' + h(b.customerMobile) + '">' + h(b.customerMobile) + '</a>' : ''}${wa ? ' · <a href="' + h(wa) + '" target="_blank" rel="noopener">WhatsApp</a>' : ''}${b.pax !== '' && b.pax !== undefined && n(b.pax) ? ' · ' + num(b.pax) + ' pax' : ''}${b.flight ? ' · flight ' + h(b.flight) : ''}${b.source ? ' · ' + h(b.source === 'Hotel or homestay partner' ? b.partner : b.source) : ''}</div>
       <div class="l2">${b.car ? h(D.carLabel(b.car)) : '<span style="color:var(--warn)">No car yet</span>'} · ${b.driver ? h(D.driverLabel(b.driver)) : '<span style="color:var(--warn)">No driver yet</span>'}${b.bookingRef ? ' · ref ' + h(b.bookingRef) : ''}${n(b.advance) ? ' · advance ' + inr(b.advance) : ''}${b.cancelReason ? ' · ' + h(b.cancelReason) : ''}${b.notes ? ' · ' + h(b.notes) : ''}</div>
       </div><div class="side"><div class="amt">${b.fare !== '' && b.fare !== undefined ? inr(b.fare) : m ? '<span class="tag q">no fare yet</span>' : ''}</div>${m && n(b.fare) ? `<div class="small muted">${bal ? 'balance ' + inr(bal) : 'fully paid'}</div>` : ''}
-      <div class="btns" style="margin-top:6px"><a class="btn sm ghost" href="#/booking/edit/${h(b.id)}">Edit</a>
+      <div class="btns" style="margin-top:6px"><a class="btn sm ghost" href="#/booking/edit/${h(b.id)}">Edit</a>${ivBtn(fb)}
       ${m && b.status !== 'Cancelled' && b.status !== 'No show' ? `<a class="btn sm ghost" href="#/booking/pay/${h(b.id)}">Add payment</a><a class="btn sm" href="#/record/${h(b.id)}">${b.status === 'Completed' ? 'Trip records' : 'Record trip'}</a>${bkActive(b) && !recs.length ? `<button class="btn sm danger" type="button" data-cxl="${h(b.id)}">Cancel booking</button>` : ''}`
       : bkActive(b) ? `<button class="btn sm" type="button" data-rec="${h(b.id)}">Record trip</button><button class="btn sm danger" type="button" data-cxl="${h(b.id)}">Cancel booking</button>` : ''}</div></div></div>`;
   }).join('');
@@ -1373,6 +1374,259 @@ function renderRecord(app, id) {
   };
   $$('[data-rday]').forEach(x => x.onclick = () => { const d = days.find(y => y.date === x.dataset.rday); go({ multi: 'Day', date: d.date, startTime: d.time, car: d.car, driver: d.driver }); });
   $$('[data-redit]').forEach(x => x.onclick = () => { const r = recs.find(y => y.id === x.dataset.redit); S.edit = Object.assign({ _kind: 'trip' }, r); S.odoConfirm = !!r.odoNote; location.hash = '#/input/trip'; });
+}
+
+/* =====================================================================
+   INVOICES
+   The drawing code and fonts load only when an invoice is opened. The signature,
+   QR code and bank details come from the backend after login, never from this site.
+   ===================================================================== */
+const IV_UNITS = ['trip', 'day', 'hour', 'km', 'At actuals'];
+const IV_QUICK = { air: ['Airport transfer', 'trip', 499], half: ['Half day service', 'day', 1500], full: ['Full day service', 'day', 2500], toll: ['Tolls', 'At actuals', ''], park: ['Parking', 'At actuals', ''], own: ['', 'trip', ''] };
+const ivReady = () => Array.isArray(S.data.invoices);
+const ivItems = v => { if (Array.isArray(v.items)) return v.items; try { return JSON.parse(v.items || '[]'); } catch (e) { return []; } };
+const ivRefs = v => String(v.refs || '').split(',').filter(Boolean);
+const ivSeq = v => Number(String(v.number).split('/').pop()) || 0;
+const ivFor = ref => ivReady() ? S.data.invoices.find(v => v.status !== 'Cancelled' && ivRefs(v).indexOf(ref) >= 0) : null;
+const ivMobile = m => { const d = String(m || '').replace(/\D/g, ''); return d.length > 10 && d.slice(0, 2) === '91' ? d.slice(2) : d; };
+const ivPayTag = v => v.status === 'Cancelled' ? '<span class="tag bad">cancelled</span>' : n(v.balance) === 0 ? '<span class="tag good">paid in full</span>' : n(v.advance) ? '<span class="tag q">part paid</span>' : '';
+function ivBtn(b) { // on a booking row
+  if (!ivReady() || b.status === 'Cancelled' || b.status === 'No show') return '';
+  const v = ivFor('B:' + b.id) || (b.tripId ? ivFor('T:' + b.tripId) : null);
+  return v ? `<a class="btn sm ghost" href="#/invoices/view/${h(v.id)}">Invoice ${ivSeq(v)}</a>` : `<a class="btn sm ghost" href="#/invoices/new/${h(b.id)}">Create invoice</a>`;
+}
+
+let ivLib = null;
+function ivLoad() { // drawing code, fonts and the private details, together
+  const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { s.remove(); no(new Error('The invoice design could not load. Check the internet and try again.')); }; document.head.appendChild(s); });
+  if (!ivLib) ivLib = Promise.all([script('jspdf.umd.min.js?v=4.2.1'), script('invoice-pdf.js?v=1')]).then(() => InvoiceDoc.load()).catch(e => { ivLib = null; throw e; });
+  return Promise.all([ivLib, S.ivKit || api('invoiceKit').then(k => { S.ivKit = k; })]);
+}
+
+/* Everything that can be billed: bookings, and trips entered without a booking */
+function ivSources() {
+  const out = [], used = {};
+  const route = r => r.from && r.to && r.from !== r.to ? r.from + ' to ' + r.to : '';
+  const line = (r, rate, when) => {
+    const rt = route(r), day = r.tripType === 'Day hire';
+    const title = r.tripType === 'Airport transfer' ? 'Airport transfer' : day ? (n(rate) === 2500 ? 'Full day service' : n(rate) === 1500 ? 'Half day service' : 'Day hire') : rt || r.tripType || 'Cab service';
+    return { title, detail: when + (rt && title !== rt ? ', ' + rt : ''), qty: 1, unit: day ? 'day' : 'trip', rate: n(rate) ? Math.round(n(rate)) : '' };
+  };
+  const extras = (recs, when) => { const t = recs.reduce((a, r) => a + n(r.toll), 0), p = recs.reduce((a, r) => a + n(r.parking), 0);
+    return [['Tolls', t], ['Parking', p]].filter(x => x[1] > 0).map(x => ({ title: x[0], detail: 'Charged at actuals, ' + when, qty: 1, unit: 'At actuals', rate: Math.round(x[1]) })); };
+  const tripPaid = t => Math.max(0, n(t.fare) - tripDue(t));
+  (S.data.bookings || []).forEach(b => {
+    if (b.status === 'Cancelled' || b.status === 'No show') return;
+    const base = { ref: 'B:' + b.id, id: b.id, date: b.date, name: b.customerName, mobile: b.customerMobile, label: b.from + ' to ' + b.to };
+    if (b.multi === 'Yes') {
+      const nd = mbDays(b).length, when = fmtDate(b.date) + ' to ' + fmtDate(b.endDate), perDay = b.fareBasis === 'Rate per day' && n(b.dayRate);
+      const l = line(Object.assign({}, b, { tripType: b.tripType === 'Airport transfer' ? 'Custom route' : b.tripType }), perDay ? b.dayRate : b.fare, when);
+      if (perDay) { l.qty = nd; l.unit = 'day'; } else { if (b.tripType === 'Day hire') l.title = 'Day hire, ' + nd + ' days'; l.unit = 'trip'; }
+      out.push(Object.assign(base, { lines: [l], fare: n(b.fare), paid: mbPaid(b), extras: extras(mbRecs(b.id), when) }));
+      return;
+    }
+    const t = b.tripId ? S.data.trips.find(x => x.id === b.tripId) : null, src = t || b;
+    if (t) used[t.id] = 1;
+    out.push(Object.assign(base, { lines: [line(src, src.fare, fmtDate(src.date))], fare: n(src.fare), paid: t ? tripPaid(t) : n(b.advance), extras: t ? extras([t], fmtDate(t.date)) : [] }));
+  });
+  S.data.trips.forEach(t => {
+    if (t.multi || used[t.id]) return;
+    out.push({ ref: 'T:' + t.id, id: t.id, date: t.date, name: t.customerName, mobile: t.customerMobile, label: t.from + ' to ' + t.to, lines: [line(t, t.fare, fmtDate(t.date))], fare: n(t.fare), paid: tripPaid(t), extras: extras([t], fmtDate(t.date)) });
+  });
+  return out.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function renderInvoices(app, mode, arg) {
+  window.scrollTo(0, 0);
+  if (!ivReady()) { app.innerHTML = shell('invoices', '<h1>Invoices</h1><div class="msg warn">Invoices need the new backend. Update the Apps Script, then refresh this page.</div>'); bindShell(); return; }
+  if (mode === 'new' || mode === 'edit') return renderInvoiceForm(app, mode, arg);
+  if (mode === 'view') return renderInvoiceView(app, arg);
+  app.innerHTML = shell('invoices', `<div class="calbar"><h1>Invoices</h1><a class="btn sm" href="#/invoices/new">New invoice</a></div>
+    <div class="card"><div class="f"><label for="ivFind">Search</label><input id="ivFind" type="search" placeholder="Name, number or mobile" autocomplete="off"></div><div class="rows" id="ivList" style="margin-top:8px"></div></div>`);
+  bindShell();
+  const draw = () => {
+    const q = $('#ivFind').value.trim().toLowerCase();
+    const list = S.data.invoices.filter(v => !q || (v.number + ' ' + v.customerName + ' ' + v.customerMobile).toLowerCase().indexOf(q) >= 0)
+      .sort((a, b) => String(b.number).slice(0, 13).localeCompare(String(a.number).slice(0, 13)) || ivSeq(b) - ivSeq(a));
+    $('#ivList').innerHTML = list.slice(0, 200).map(v => `<a class="row" style="text-decoration:none" href="#/invoices/view/${h(v.id)}"><div class="main"><div class="l1">${h(v.customerName)}${ivPayTag(v)}</div><div class="l2">${h(v.number)} · ${fmtDate(v.date)}</div></div>
+      <div style="text-align:right"><div class="amt">${inr(v.subtotal)}</div>${v.status !== 'Cancelled' && n(v.advance) && n(v.balance) ? `<div class="small muted">balance ${inr(v.balance)}</div>` : ''}</div></a>`).join('') || '<p class="muted small">No invoices found.</p>';
+  };
+  $('#ivFind').addEventListener('input', draw); draw();
+}
+
+function renderInvoiceForm(app, mode, arg) {
+  const editing = mode === 'edit' ? S.data.invoices.find(v => v.id === arg) : null;
+  if (mode === 'edit' && (!editing || editing.status === 'Cancelled' || editing.legacy === 'Yes')) { location.hash = '#/invoices'; return; }
+  const sources = ivSources();
+  const v = editing ? Object.assign({}, editing, { items: ivItems(editing), refs: ivRefs(editing) })
+    : { id: newId('IV'), date: today(), customerName: '', customerMobile: '', items: [], advance: '', terms: 'At actuals', refs: [] };
+  let extras = [];
+  const add = s => {
+    if (!v.customerName) v.customerName = s.name || '';
+    if (!v.customerMobile) v.customerMobile = s.mobile || '';
+    v.items = v.items.concat(s.lines.map(l => Object.assign({}, l)));
+    v.advance = n(v.advance) + Math.round(s.paid) || '';
+    v.refs.push(s.ref); extras = extras.concat(s.extras);
+  };
+  if (!editing && arg) { const s = sources.find(x => x.id === arg); if (s) add(s); }
+  const sel = (list, cur) => list.map(x => `<option${x === cur ? ' selected' : ''}>${h(x)}</option>`).join('');
+  app.innerHTML = shell('invoices', `<p style="margin:0 0 8px"><a class="small muted" href="${editing ? '#/invoices/view/' + h(editing.id) : '#/invoices'}">‹ Back</a></p>
+    <form class="card" id="ivForm" novalidate><h2 style="margin-top:0">${editing ? 'Edit invoice ' + h(editing.number) : 'New invoice'}</h2>
+      <div class="grid">
+        <div class="f full"><label for="ivPick">Add from a booking or trip</label><select id="ivPick"></select><span class="hint">Fills in the customer, service and amount received. You can add more than one.</span></div>
+        <div class="f"><label for="ivName">Customer name <span class="req">*</span></label><input id="ivName" name="customerName" value="${h(v.customerName)}" autocomplete="off"></div>
+        <div class="f"><label for="ivMob">Mobile</label><input id="ivMob" name="customerMobile" type="tel" inputmode="tel" value="${h(v.customerMobile)}" autocomplete="off"></div>
+        <div class="f"><label for="ivDate">Invoice date <span class="req">*</span></label><input id="ivDate" name="date" type="date" value="${h(v.date)}"></div>
+        <div class="f"><label for="ivTerms">Tolls and parking</label><select id="ivTerms" name="terms">${sel(['At actuals', 'All inclusive'], v.terms)}</select></div>
+        <div class="sec">Services</div>
+        <div class="f full"><div id="ivLines"></div><div id="ivExtras"></div>
+          <div class="btns" style="display:flex;flex-wrap:wrap;gap:6px">${[['air', 'Airport transfer'], ['half', 'Half day'], ['full', 'Full day'], ['toll', 'Tolls'], ['park', 'Parking'], ['own', 'Other']].map(x => `<button type="button" class="btn sm ghost" data-ivadd="${x[0]}">+ ${x[1]}</button>`).join('')}</div></div>
+        <div class="sec">Payment</div>
+        <div class="f"><label for="ivAdv">Amount received (₹)</label><input id="ivAdv" name="advance" type="text" inputmode="decimal" value="${h(n(v.advance) ? v.advance : '')}" autocomplete="off"></div>
+        <div class="f"><label>&nbsp;</label><button type="button" class="btn ghost" id="ivFull">Paid in full</button></div>
+        <div class="live" id="ivLive"></div>
+      </div>
+      <div id="formMsg"></div>
+      <div class="actions"><button class="btn ghost" type="button" id="ivPrev">Preview</button><button class="btn wide" type="submit" id="saveBtn">${editing ? 'Update invoice' : 'Save invoice'}</button></div>
+    </form><div class="card hidden" id="ivPreview" style="padding:0;overflow:hidden"></div>`);
+  bindShell();
+  const form = $('#ivForm');
+
+  const drawLines = () => {
+    $('#ivLines').innerHTML = v.items.map((it, i) => `<div class="stop" data-line="${i}"><div class="stophead"><b>Line ${i + 1}</b><button type="button" class="btn sm danger" data-rmline="${i}">Remove</button></div><div class="grid">
+      <div class="f full"><label>Description <span class="req">*</span></label><input data-lf="title" value="${h(it.title)}" autocomplete="off"></div>
+      <div class="f full"><label>Details</label><input data-lf="detail" value="${h(it.detail)}" placeholder="Date, route" autocomplete="off"></div>
+      <div class="f"><label>Charged by</label><select data-lf="unit">${sel(IV_UNITS, it.unit)}</select></div>
+      <div class="f${it.unit === 'At actuals' ? ' hidden' : ''}"><label>Quantity <span class="req">*</span></label><input data-lf="qty" type="text" inputmode="decimal" value="${h(it.qty)}" autocomplete="off"></div>
+      <div class="f"><label>${it.unit === 'At actuals' ? 'Amount' : 'Rate'} (₹) <span class="req">*</span></label><input data-lf="rate" type="text" inputmode="decimal" value="${h(it.rate)}" autocomplete="off"></div></div></div>`).join('') || '<p class="muted small" style="margin:0 0 8px">Pick a booking above, or add a service below.</p>';
+    $('#ivExtras').innerHTML = extras.map((x, i) => `<div class="msg warn" style="margin:0 0 10px;display:flex;gap:8px;align-items:center;justify-content:space-between"><span>${h(x.title)} of ${inr(x.rate)} recorded on this trip. Add it if the customer still has to pay it.</span><button type="button" class="btn sm ghost" data-ivextra="${i}">Add</button></div>`).join('');
+  };
+  const drawPick = () => {
+    const free = sources.filter(s => v.refs.indexOf(s.ref) < 0 && !ivFor(s.ref)), mob = ivMobile(v.customerMobile);
+    const same = mob ? free.filter(s => ivMobile(s.mobile) === mob) : [], rest = free.filter(s => same.indexOf(s) < 0).slice(0, 80);
+    const o = s => `<option value="${h(s.ref)}">${dShort(s.date)} · ${h(s.name || 'No name')} · ${h(s.label)}${s.fare ? ' · ' + inr(s.fare) : ''}</option>`;
+    $('#ivPick').innerHTML = `<option value="">Select</option>${same.length ? `<optgroup label="Same customer">${same.map(o).join('')}</optgroup>` : ''}<optgroup label="${same.length ? 'Others' : 'Most recent first'}">${rest.map(o).join('')}</optgroup>`;
+  };
+  const amount = it => Math.round(it.unit === 'At actuals' ? n(it.rate) : n(it.qty) * n(it.rate));
+  const total = () => v.items.reduce((a, it) => a + amount(it), 0);
+  const live = () => {
+    const t = total(), a = n(v.advance), full = t > 0 && a === t;
+    $('#ivLive').innerHTML = `<span class="pill">Total <b>${inr(t)}</b></span><span class="pill">Received <b>${inr(a)}</b></span><span class="pill${full ? ' good' : a > t ? ' bad' : ''}">${full ? '<b>Paid in full</b>' : (a > t ? 'Received over the total' : 'Balance') + ' <b>' + inr(Math.abs(t - a)) + '</b>'}</span>`;
+  };
+  const read = () => {
+    ['customerName', 'customerMobile', 'date', 'terms', 'advance'].forEach(k => { v[k] = form.elements[k].value.trim(); });
+    $$('[data-line]', form).forEach(box => $$('[data-lf]', box).forEach(i => { v.items[Number(box.dataset.line)][i.dataset.lf] = i.value.trim(); }));
+  };
+  const write = () => { ['customerName', 'customerMobile', 'advance'].forEach(k => { form.elements[k].value = v[k]; }); drawLines(); drawPick(); live(); };
+  const stale = () => { $('#formMsg').innerHTML = ''; $('#ivPreview').classList.add('hidden'); };
+  write();
+
+  form.addEventListener('input', () => { read(); stale(); live(); });
+  form.addEventListener('change', e => {
+    if (e.target.id === 'ivPick') { const s = sources.find(x => x.ref === e.target.value); if (s) { read(); add(s); write(); stale(); toast('Added'); } return; }
+    read(); live();
+    if (e.target.dataset.lf === 'unit') drawLines();
+    if (e.target.name === 'customerMobile') drawPick();
+  });
+  form.addEventListener('click', e => {
+    const q = e.target.closest('[data-ivadd]'), rm = e.target.closest('[data-rmline]'), ex = e.target.closest('[data-ivextra]');
+    if (!q && !rm && !ex && e.target.id !== 'ivFull') return;
+    read(); stale();
+    if (q) { const x = IV_QUICK[q.dataset.ivadd]; v.items.push({ title: x[0], detail: (x[1] === 'At actuals' ? 'Charged at actuals, ' : '') + fmtDate(v.date || today()), qty: 1, unit: x[1], rate: x[2] }); }
+    if (rm) v.items.splice(Number(rm.dataset.rmline), 1);
+    if (ex) v.items.push(extras.splice(Number(ex.dataset.ivextra), 1)[0]);
+    if (e.target.id === 'ivFull') v.advance = total() || '';
+    write();
+    if (q && x0(q.dataset.ivadd)) { const box = $$('[data-line]', form).pop(); box.querySelector(q.dataset.ivadd === 'own' ? '[data-lf="title"]' : '[data-lf="rate"]').focus(); }
+  });
+  const x0 = k => IV_QUICK[k][2] === '';
+
+  const problem = () => {
+    const whole = s => /^\d+$/.test(String(s));
+    if (!v.customerName) return 'Customer name is required.';
+    const mob = v.customerMobile.replace(/\D/g, ''); if (mob && (mob.length < 10 || mob.length > 15)) return 'Customer mobile must be 10 to 15 digits, or blank.';
+    if (!v.date) return 'Invoice date is required.';
+    if (!v.items.length) return 'Add at least one service.';
+    for (let i = 0; i < v.items.length; i++) {
+      const it = v.items[i], nm = 'Line ' + (i + 1) + ': ';
+      if (!it.title) return nm + 'description is required.';
+      if (it.unit !== 'At actuals' && !(Number(it.qty) > 0)) return nm + 'quantity must be more than zero.';
+      if (!whole(it.rate)) return nm + (it.unit === 'At actuals' ? 'amount' : 'rate') + ' must be in whole rupees.';
+    }
+    if (v.advance && !whole(v.advance)) return 'Amount received must be in whole rupees.';
+    if (total() <= 0) return 'The invoice total must be more than zero.';
+    if (n(v.advance) > total()) return 'Amount received is more than the invoice total.';
+    return '';
+  };
+  // checks the form and lays the invoice out, so a saved invoice always fits its page
+  const prepare = async () => {
+    read();
+    const p = problem(); if (p) throw new Error(p);
+    await ivLoad();
+    const bad = InvoiceDoc.badChars([v.customerName].concat(v.items.map(it => it.title + it.detail)).join(''));
+    if (bad) throw new Error('The invoice can only print English letters. Please retype: ' + bad);
+    const built = InvoiceDoc.build(Object.assign({}, v, { number: editing ? editing.number : '' }), S.ivKit);
+    if (!built.fits) throw new Error('This is too long for one page. Combine some lines or shorten the details.');
+    return built;
+  };
+  const fail = e => { $('#formMsg').innerHTML = `<div class="msg bad">${h(e.message)}</div>`; $('#formMsg').scrollIntoView({ block: 'nearest' }); };
+  $('#ivPrev').onclick = async () => {
+    const b = $('#ivPrev'); b.disabled = true; b.textContent = 'Loading…';
+    try { const built = await prepare(); const box = $('#ivPreview'); if (!box) return; box.innerHTML = InvoiceDoc.svg(built); box.classList.remove('hidden'); $('#formMsg').innerHTML = ''; box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    catch (e) { if (form.isConnected) fail(e); }
+    b.disabled = false; b.textContent = 'Preview';
+  };
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const b = $('#saveBtn'), label = b.textContent; b.disabled = true; b.textContent = 'Saving…';
+    try {
+      await prepare();
+      const saved = await api('saveInvoice', { isNew: !editing, record: Object.assign({}, v, { refs: v.refs.join(',') }) });
+      mergeRecord('invoices', saved);
+      toast(editing ? 'Invoice updated' : 'Saved as ' + saved.number);
+      if (form.isConnected) location.replace('#/invoices/view/' + saved.id);
+    } catch (e) { if (!form.isConnected) return; b.disabled = false; b.textContent = label; fail(e); }
+  };
+}
+
+function renderInvoiceView(app, id) {
+  const v = S.data.invoices.find(x => x.id === id);
+  if (!v) { location.hash = '#/invoices'; return; }
+  const off = v.status === 'Cancelled', old = v.legacy === 'Yes';
+  app.innerHTML = shell('invoices', `<p style="margin:0 0 8px"><a class="small muted" href="#/invoices">‹ All invoices</a></p>
+    <h1 style="margin-bottom:4px">${h(v.customerName)}${ivPayTag(v)}</h1><p class="muted" style="margin:0 0 12px">${h(v.number)} · ${fmtDate(v.date)} · ${inr(v.subtotal)}${n(v.advance) && n(v.balance) ? ', balance ' + inr(v.balance) : ''}</p>
+    ${off ? '<div class="msg bad" style="margin:0 0 12px">This invoice is cancelled. Its number will not be used again.</div>' : old ? '<div class="msg warn" style="margin:0 0 12px">Made before the dashboard had invoices. The PDF is in your Finance folder.</div>' : ''}
+    ${off || old ? `<div class="card"><div class="rows">${ivItems(v).map(it => `<div class="row"><div class="main"><div class="l1">${h(it.title)}</div><div class="l2">${h(it.detail)}</div></div><div class="amt">${inr(it.unit === 'At actuals' ? it.rate : n(it.qty) * n(it.rate))}</div></div>`).join('')}</div></div>`
+    : `<div class="actions" style="margin:0 0 12px"><button class="btn wide" type="button" id="ivShare" disabled>Preparing PDF…</button><button class="btn ghost hidden" type="button" id="ivDown">Download</button><a class="btn ghost" href="#/invoices/edit/${h(v.id)}">Edit</a></div>
+    <div id="formMsg"></div><div class="card" id="ivPage" style="padding:0;overflow:hidden"><div class="loading">Loading…</div></div>`}
+    ${!off && D.isAdmin() ? '<div class="actions"><button class="btn sm danger" type="button" id="ivCancel">Cancel invoice</button></div>' : ''}`);
+  bindShell();
+  const cx = $('#ivCancel');
+  if (cx) cx.onclick = async () => {
+    if (!cx.dataset.armed) { cx.dataset.armed = '1'; cx.textContent = 'Tap to confirm. This cannot be undone.'; setTimeout(() => { if (cx.isConnected) { delete cx.dataset.armed; cx.textContent = 'Cancel invoice'; } }, 4000); return; }
+    cx.disabled = true;
+    try { mergeRecord('invoices', await api('cancelInvoice', { id: v.id })); toast('Invoice cancelled'); renderInvoiceView(app, id); }
+    catch (e) { cx.disabled = false; toast(e.message, 4000); }
+  };
+  if (off || old) return;
+  const page = $('#ivPage'), share = $('#ivShare'), down = $('#ivDown');
+  ivLoad().then(() => {
+    if (!page.isConnected) return;
+    const built = InvoiceDoc.build(Object.assign({}, v, { items: ivItems(v) }), S.ivKit);
+    page.innerHTML = InvoiceDoc.svg(built);
+    // the PDF is ready before the tap, because phones only allow sharing straight after one
+    const name = (v.number.replace(/\//g, '-') + ' ' + v.customerName).replace(/[^A-Za-z0-9 \-]+/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf';
+    const file = new File([InvoiceDoc.pdf(built, 'Invoice ' + v.number)], name, { type: 'application/pdf' });
+    const save = () => { const a = document.createElement('a'), u = URL.createObjectURL(file); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); };
+    const can = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+    share.disabled = false; share.textContent = can ? 'Share PDF' : 'Download PDF';
+    share.onclick = can ? () => navigator.share({ files: [file], title: name }).catch(e => { if (e.name !== 'AbortError') { toast('Sharing did not open. The PDF is downloading instead.', 4000); save(); } }) : save;
+    if (can) { down.classList.remove('hidden'); down.onclick = save; }
+  }).catch(e => {
+    if (!page.isConnected) return;
+    page.innerHTML = `<div class="msg bad" style="margin:12px">${h(e.message)}</div><div class="actions" style="padding:0 12px 12px"><button class="btn" type="button" onclick="render()">Try again</button></div>`;
+    share.textContent = 'PDF not ready';
+  });
 }
 
 /* =====================================================================
